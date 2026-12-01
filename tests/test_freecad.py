@@ -31,11 +31,47 @@ class Generator(unittest.TestCase):
                 self.assertNotIn('Part.makeBox', macro)
 
     def test_unsupported_names_step_and_preserves_expected(self):
-        item = self.item(operation="thread")
+        item = self.item(operation="sheet-metal bend")
         r = freecad.record(item)
         self.assertIsNone(r["macro"])
-        self.assertIn("solid.thread", r["unsupported"])
+        self.assertIn("sheet.manage_rules", r["unsupported"])
         self.assertEqual(r["expected"], item["expected"])
+
+    def closed_shell_item(self, **kw):
+        return dict(self.item(**{k: kw.pop(k) for k in ("surface", "operation") if k in kw}),
+                    order="before shell", **kw)
+
+    def test_closed_shell_is_mapped_with_partial_history(self):
+        r = freecad.record(self.closed_shell_item())
+        self.assertIsNotNone(r["macro"], r["unsupported"])
+        self.assertEqual(r["history"], "partial")
+        self.assertIn("Part::Offset", r["macro"])
+        self.assertIn('"PartDesign::Boolean"', r["macro"])
+        compile(r["macro"], "macro.py", "exec")
+
+    def test_full_history_items_carry_no_partial_marker(self):
+        self.assertNotIn("history", freecad.record(self.item()))
+
+    def test_split_offset_path_and_thread_are_mapped(self):
+        for op, needle, partial in (("split", "PartDesign::SubtractiveBox", True),
+                                    ("offset face", "OffsetFace", False),
+                                    ("pattern (along a path)", "PathStation", False),
+                                    ("thread", "PartDesign::SubtractiveHelix", False)):
+            with self.subTest(operation=op):
+                r = freecad.record(self.item("plane", op))
+                self.assertIsNotNone(r["macro"], r["unsupported"])
+                self.assertIn(needle, r["macro"])
+                self.assertEqual(r.get("history") == "partial", partial)
+                compile(r["macro"], "macro.py", "exec")
+
+    def test_offset_face_of_a_curved_side_stays_skipped(self):
+        r = freecad.record(self.item("sphere", "offset face"))
+        self.assertIsNone(r["macro"])
+        self.assertIn("solid.offset_face", r["unsupported"])
+
+    def test_chamfer_without_second_distance_is_equal_distance(self):
+        macro = freecad.macro_for(self.item("plane", "thread"))
+        self.assertIn('if "distance2" in p', macro)
 
     def test_tolerance_matches_results_validator_including_tiny_volume(self):
         expected = {"bodies": 1, "volume_mm3": 0.001}
@@ -210,7 +246,7 @@ class Resume(unittest.TestCase):
 class FreeCADIntegration(Generator):
     def test_real_feature_history(self):
         cases = [(s,"extrude") for s in ("plane","cylinder","cone","sphere","torus","spline")]
-        cases += [("plane",op) for op in ("revolve","sweep","loft","shell","draft","mirror","pattern (linear)","pattern (circular)","boolean join","boolean cut","boolean intersect","fillet (constant)","chamfer")]
+        cases += [("plane",op) for op in ("revolve","sweep","loft","shell","draft","mirror","pattern (linear)","pattern (circular)","boolean join","boolean cut","boolean intersect","fillet (constant)","chamfer","split","offset face","pattern (along a path)","thread")]
         for surface,op in cases:
             with self.subTest(surface=surface,operation=op), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp)/"macro.py"

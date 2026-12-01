@@ -97,11 +97,16 @@ Without `--batch`, generation writes all 10,000 records to `freecad.jsonl`.
 Batch generation writes `freecad/batch-NN.jsonl`; every record has `id`, `macro`
 (or null), `unsupported` (or null), and the original `expected` object. An
 unsupported reason names the first step without an implemented mapping. The
-current generator emits macros for 5,213 items and explicit unsupported records
-for 4,787 (chiefly 2,513 closed-shell steps, 488 splits, and 472 face offsets). Current
-limits include closed shells without removed faces, variable fillets, path
-patterns, modeled threads, split bodies, offset faces, sheet metal, and polar
-patterns about an offset axis. Additional limitations inherited from `scripts.py`
+current generator emits macros for 8,989 items and explicit unsupported records
+for 1,011 (377 variable fillets, 171 sheet-metal rules, 172 offsets of a face whose
+sides are spherical or toroidal, 87 fillets of sub-tolerance loops, 79 flanges along part of a
+spline edge, 68 polar patterns about an offset axis, and smaller groups). Closed shells (no face
+removed) subtract the body's own inward `Part::Offset` through a PartDesign Boolean; a split's second
+body starts from a `Part::Compound` of the first body's tip. Both are Part workbench steps, so those
+records carry `"history": "partial"`. Offset faces are a Pad (or Pocket) whose profile is the face,
+tapered to the side faces' angle; a path pattern is one Pad/Pocket per station on the path; a modeled
+thread is a PartDesign SubtractiveHelix. `tools/fc_stage.py` runs only the FreeCAD stage over any ids
+and reports skipped / source-failed / built. Additional limitations inherited from `scripts.py`
 are reported explicitly. Unsupported items are `skipped`, never refusals.
 
 The runner builds each macro in its own temporary directory, checks FreeCAD's
