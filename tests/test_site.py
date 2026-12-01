@@ -103,7 +103,8 @@ class Site(unittest.TestCase):
         content = site.static_content(data)
         self.assertIn('<b>7</b><span>Fixed</span>', content['stats'])
         self.assertIn('Failed before stress test; now passing', content['stats'])
-        self.assertIn('>2</span>', content['regressions'])
+        # regressions are no longer highlighted: no tab badge, even with some
+        self.assertEqual('', content['regressions'])
 
     def test_progress_counts_snapshot_failures_and_regressions_per_route(self):
         comparison = dict(then={
