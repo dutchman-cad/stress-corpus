@@ -322,12 +322,11 @@ def static_content(data):
              ('Wrong', c[2] + c[3], 'wrong results + wrong refusals'), ('Hangs', c[4], 'Time limit exceeded'),
              ('Issues filed', len(data['issues']['issues']), 'Across the corpus'), ('Fixed', fixed, 'Failed before stress test; now passing')]
     content = {'stats': ''.join('<div class="stat"><b>' + format(n, ',') + '</b><span>' + label + '</span><small>' + note + '</small></div>' for label, n, note in stats)}
-    regressions = data['progress'].get('solidcraft', {}).get('reg', 0)
-    content['regressions'] = '<span id="progress-badge" class="regression-badge" aria-label="%d regressions"%s>%d</span>' % (regressions, '' if regressions else ' hidden', regressions)
+    content['regressions'] = ''
     fallback = {key: '' for key in ('solidcraft-vs-freecad', 'the-grid', 'where-the-fails-are',
                                   'current-failures-by-cause', 'one-axis-at-a-time', 'fixed-since',
                                   'before-stress-test-vs-now', 'issues-from-the-corpus')}
-    fallback['progress-banner'] = '<div class="regression-banner%s">%d regressions: passed before the stress test, fails now.</div>' % (' bad' if regressions else '', regressions) if data['compare'] else ''
+    fallback['progress-banner'] = ''
     if not data['compare']:
         fallback['before-stress-test-vs-now'] = '<p>No before-stress-test results to compare with.</p>'
     routes = [('solidcraft', 'SolidCraft'), ('freecad-dutchman', 'FreeCAD via Dutchman')]
@@ -378,14 +377,10 @@ def static_content(data):
             builds = comp['builds'].get(pipe, {})
             st = data['progress'][pipe]
             fixed = st['fixed']
-            regressions = [str(n) for n in st['regIds']]
-            fallback['before-stress-test-vs-now'] += heading + '<p>%d items re-run. %d failing items now pass. %d regressions.</p>' % (st['rerun'], fixed, st['reg'])
+            fallback['before-stress-test-vs-now'] += heading + '<p>%d items re-run. %d failing items now pass. %d passing items now fail.</p>' % (st['rerun'], fixed, st['reg'])
             fallback['before-stress-test-vs-now'] += '<h4>' + e(comp['label']) + '</h4>' + grid(then) + '<h4>Now</h4>' + grid(results)
             fallback['before-stress-test-vs-now'] += table(['Cause', 'Failing then', 'Now passing', 'Fixed by build'], [
                 (cause(g), g['then'], g['now'], e(', '.join(g['builds']))) for g in comp['causes'] if g['pipeline'] == pipe])
-            if regressions:
-                fallback['before-stress-test-vs-now'] += table(['Regression', 'Then', 'Now', 'Build'], [
-                    (data['items'][int(n)][0], names[then[n][0]], names[results[n][0]], e(builds.get(n, ''))) for n in regressions])
     fallback['issues-from-the-corpus'] = '<p>Issues and linked fix pull requests. Checked ' + e(data['issues']['updated']) + '.</p>' + table(
         ['Issue', 'Title', 'Items', 'Fix pull requests', 'State'], [
             ('<a href="' + e(i['url']) + '">' + e(i['repo']) + ' #' + str(i['number']) + '</a>', e(i['title']), len(i['items']),
@@ -754,8 +749,6 @@ function headline(){
   var values=[N,c[0]+c[1],c[2]+c[3],c[4],D.issues.issues.length,st.fixed];
   document.querySelectorAll('#headline-stats .stat b').forEach(function(el,i){el.textContent=values[i].toLocaleString()});
   $('headline-route').textContent=label(cur)+' · latest committed results';
-  var badge=$('progress-badge');badge.textContent=st.reg;badge.hidden=!st.reg;
-  badge.setAttribute('aria-label',st.reg+(st.reg===1?' regression':' regressions'));
 }
 function pipelineIssues(){
   var urls={};
@@ -910,13 +903,9 @@ function compare(){
   var T=(C.then&&C.then[cur])||{},R=D.results[cur]||{},BL=(C.builds&&C.builds[cur])||{};
   var st=D.progress[cur],chg=st.changes;
   var newest=C.newest||"",any=st.rerun>0;
-  var ban=st.reg?'<div id="regban" class="bad" role="alert">'+st.reg+' regression'+(st.reg>1?"s":"")+': passed before the stress test, fails now.<small>Outlined in red in the right grid and listed below.</small></div>'
-    :'<div id="regban" role="status">No regressions. Nothing that passed before the stress test fails now.'+(any?"":'<small>Nothing has been re-run yet.</small>')+'</div>';
-  $("progress-banner").innerHTML=ban;
   var h="";
   h+=any?'<p class="mut">'+st.rerun+' items have been re-run on a newer build'+(newest?", the newest being "+esc(newest):"")+'. Items that were not re-run keep their before-stress-test result on the right.</p>'
-    :'<p><b>Nothing has been re-run yet, so the two grids are identical.</b> When failed items are re-run on a newer build, the right grid updates and any regressions get a red outline.</p>';
-  h+='<p class="legend mut"><span><i class="ol r"></i>Regression</span></p>';
+    :'<p><b>Nothing has been re-run yet, so the two grids are identical.</b> When failed items are re-run on a newer build, the right grid updates.</p>';
   h+='<div class="cmpcols"><div class="card"><h3>'+esc(C.label)+'</h3><div id="cw1"><canvas id="c1" aria-label="Grid before the stress test"></canvas></div></div>'
     +'<div class="card"><h3>Now'+(newest?" ("+esc(newest)+")":"")+'</h3><div id="cw2"><canvas id="c2" aria-label="Grid now"></canvas></div></div></div>';
   h+='<div class="tot" style="margin-top:12px">'+[["Failing, now passing",st.fixed],["Passing, now failing",st.reg],["Still failing",st.still],["Failed items re-run",st.thenFail-st.notyet+" of "+st.thenFail],["Failed items not yet re-run",st.notyet]].map(function(x){return"<div><span class=mut>"+x[0]+"</span><b>"+x[1]+"</b></div>"}).join("")+"</div>";
@@ -928,13 +917,10 @@ function compare(){
     h+="</table></div>"}
   box.innerHTML=h;
   var rl="";
-  if(st.reg){rl='<div class="card" style="border-color:var(--fail);margin-top:12px"><b>Regressions</b><ul style="margin:.4em 0 0;padding-left:1.2em">';
-    st.regIds.forEach(function(n){var r=R[n];rl+="<li>"+esc(D.items[n][0])+" · "+esc(NAMES[T[n][0]])+" then, "+esc(NAMES[r[0]])+" now"+(BL[n]?" on "+esc(BL[n]):"")+(r[1]?" · "+esc(r[1]):"")+"</li>"});
-    rl+="</ul></div>"}
   $("reglist").innerHTML=rl;
   var c1=$("c1"),c2=$("c2"),tip=$("tip");
   var g1=cmpDraw(c1,$("cw1"),function(n){return T[n]},null);
-  var g2=cmpDraw(c2,$("cw2"),function(n){return R[n]},function(n){var m=chg[n];return m==="reg"?"reg":null});
+  var g2=cmpDraw(c2,$("cw2"),function(n){return R[n]},null);
   [[c1,g1],[c2,g2]].forEach(function(p){
     p[0].addEventListener("mousemove",function(e){var n=cmpCell(p[0],p[1],e);if(n<0){tip.style.display="none";return}
       var a=T[n],b=R[n];tip.innerHTML="<b>"+esc(D.items[n][0])+"</b><br>Then: "+esc(a?NAMES[a[0]]:"Not started")+"<br>Now: "+esc(b?NAMES[b[0]]:"Not started")+(BL[n]?" ("+esc(BL[n])+")":"");
