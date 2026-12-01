@@ -1,4 +1,4 @@
-"""Pipeline isolation and retention of FreeCAD outcomes in the public data."""
+"""The public page reports SolidCraft only: other routes' results stay out of its data."""
 import json
 from pathlib import Path
 import tempfile
@@ -10,7 +10,7 @@ from tools.common import load_items
 
 
 class Site(unittest.TestCase):
-    def test_all_freecad_outcomes_and_latest_causes_survive_build(self):
+    def test_other_routes_results_stay_off_the_page(self):
         items = list(load_items().values())[:8]
         records = [dict(id=item['id'], pipeline='freecad-dutchman', outcome=outcome,
                         signature='failure @ convert', history=dict(mapped=2, total=3))
@@ -25,25 +25,21 @@ class Site(unittest.TestCase):
                 ''.join(json.dumps(r)+'\n' for r in records+[native, rerun]))
             with patch.object(site, 'ROOT', tmp), patch.object(site, 'snapshot_results', return_value=None):
                 data = site.build()
-        route = data['results']['freecad-dutchman']
-        self.assertEqual(len(route), 8)
-        self.assertEqual(route['7'][0], site.OUTCOMES.index('source-failed'))
-        self.assertEqual(route['2'][0], site.OUTCOMES.index('correct'))
-        self.assertEqual(data['history']['freecad-dutchman'], dict(mapped=16, total=24))
-        causes = [g for g in data['causes'] if g['pipeline']=='freecad-dutchman']
-        self.assertEqual(sum(len(g['items']) for g in causes), 3)
-        ids = {iid for g in causes for iid in g['items']}
-        self.assertNotIn(items[2]['id'], ids)
-        self.assertNotIn(items[7]['id'], ids)
+        # only SolidCraft's own line is on the page: the other route's eight lines and its re-run
+        # are in no table, history total, cause group or fixed count
+        self.assertEqual(list(data['results']), ['solidcraft'])
         self.assertEqual(len(data['results']['solidcraft']), 1)
-        self.assertEqual(data['fixed']['per_pipeline'], {'freecad-dutchman': 1})
+        self.assertEqual(data['history'], {'solidcraft': dict(mapped=2, total=3)})
+        self.assertEqual({g['pipeline'] for g in data['causes']}, {'solidcraft'})
+        self.assertEqual(sum(len(g['items']) for g in data['causes']), 1)
+        self.assertEqual(data['fixed']['per_pipeline'], {})
 
     def test_causes_do_not_merge_pipelines(self):
         rec = dict(id='S0001', outcome='wrong-refusal', signature='no @ extrude')
         groups = site.current_causes([dict(rec, pipeline=p) for p in
-                                     ('solidcraft', 'freecad-dutchman')], {})
+                                     ('solidcraft', 'another-route')], {})
         self.assertEqual(len(groups), 2)
-        self.assertEqual({g['pipeline'] for g in groups}, {'solidcraft', 'freecad-dutchman'})
+        self.assertEqual({g['pipeline'] for g in groups}, {'solidcraft', 'another-route'})
 
     def test_render_preserves_anchors_and_no_script_results(self):
         from contextlib import redirect_stdout
@@ -82,7 +78,7 @@ class Site(unittest.TestCase):
         parser.feed(page)
         self.assertEqual(len(parser.ids), len(set(parser.ids)), 'Duplicate IDs break hash navigation')
         self.assertEqual(parser.panels, ['overview', 'grid', 'progress', 'failures', 'issues', 'take-part'])
-        for anchor in ['solidcraft-vs-freecad', 'route-title', 'totals', 'before-stress-test-vs-now',
+        for anchor in ['totals', 'before-stress-test-vs-now',
                        'the-grid', 'where-the-fails-are', 'current-failures-by-cause',
                        'one-axis-at-a-time', 'fixed-since', 'issues-from-the-corpus', 'how-to-take-part']:
             self.assertIn(anchor, parser.ids)
@@ -96,27 +92,29 @@ class Site(unittest.TestCase):
         self.assertIn('&lt;bad&gt;', content['current-failures-by-cause'])
         self.assertIn(items[1]['id'], content['current-failures-by-cause'])
         self.assertIn('<svg', content['the-grid'])
-        self.assertIn('<noscript>', content['solidcraft-vs-freecad'])
+        for other in ('freecad', 'fusion'):
+            self.assertNotIn(other, page.lower())
         self.assertNotIn('<h2>Totals</h2>', page)
         self.assertIn('wrong results + wrong refusals', content['stats'])
         data['progress'] = {'solidcraft': {'fixed': 7, 'reg': 2}}
         content = site.static_content(data)
         self.assertIn('<b>7</b><span>Fixed</span>', content['stats'])
         self.assertIn('Failed before stress test; now passing', content['stats'])
-        self.assertIn('>2</span>', content['regressions'])
+        # regressions are no longer highlighted: no tab badge, even with some
+        self.assertEqual('', content['regressions'])
 
     def test_progress_counts_snapshot_failures_and_regressions_per_route(self):
         comparison = dict(then={
             'solidcraft': {'0': [2], '1': [3], '2': [4], '3': [0], '4': [6]},
-            'freecad-dutchman': {'0': [2]}},
+            'another-route': {'0': [2]}},
             builds={'solidcraft': {'0': 'new', '2': 'new', '3': 'new'}})
         results = {'solidcraft': {'0': [0], '1': [1], '2': [4], '3': [3], '4': [0]},
-                   'freecad-dutchman': {'0': [2]}}
+                   'another-route': {'0': [2]}}
         progress = site.progress_totals(comparison, results)
         st = progress['solidcraft']
         self.assertEqual((st['fixed'], st['reg'], st['still']), (2, 1, 1))
         self.assertEqual((st['rerun'], st['thenFail'], st['notyet']), (3, 3, 1))
         self.assertEqual(st['fixedIds'], [0, 1])
         self.assertEqual(st['regIds'], [3])
-        self.assertEqual(progress['freecad-dutchman']['fixed'], 0)
+        self.assertEqual(progress['another-route']['fixed'], 0)
         self.assertEqual(site.progress_totals(None, results), {})
