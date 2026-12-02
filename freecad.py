@@ -260,6 +260,7 @@ def split_body(p):
     # A Part::Compound of the tip (parametric: it follows the first body) is the second body's base.
     copy = doc.addObject("Part::Compound","SplitSource")
     copy.Links = [src.Tip]
+    copy.Visibility = False   # a base feature is hidden, like the Part::Offset void tool in closed_shell
     doc.recompute()
     other = doc.addObject("PartDesign::Body",p["body"] + " (1)")
     other.BaseFeature = copy
