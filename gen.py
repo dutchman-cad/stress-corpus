@@ -228,6 +228,28 @@ def fd(x):
     return "0" if t in ("-0", "") else t
 
 
+def notch_cut(b, su, e, s, dd):
+    """How far (mm) a seam notch, Ø s and dd deep, cut down from the outer edge of the face after the
+    body was hollowed to walls of sig(0.06 e), reaches past the wall into the void. 0: its side only
+    touches the void (the cylinder); less than 0: it stays in the wall. The void's top is w under the
+    face, so a notch no deeper than that never reaches it. Where the side is vertical (cylinder,
+    spline) or turns inward below the face (the half torus) the notch reaches s/2 - w past the wall.
+    A cone's and a sphere's side turn outward below the face, so the void widens under the notch and
+    the notch reaches furthest past the wall at its bottom (a sphere: at most at its equator)."""
+    w = pf(sig(0.06 * e))
+    if dd <= w:
+        return dd - w
+    if su == "cone":
+        (R1, _), (R2, H) = b["rims"]
+        k = (R1 - R2) / H
+        return s / 2.0 + k * dd - w * math.sqrt(1 + k * k)
+    if su == "sphere":
+        R, (Rt, kc) = b["rims"][0][0], b["rims"][2]
+        z = max(kc - dd, 0.0)
+        return math.sqrt((R - w) ** 2 - z * z) - (Rt - s / 2.0)
+    return s / 2.0 - w
+
+
 def prelude(topo, b, e, scale, g):
     """Setup step that creates the topology situation. Sizes from e.
 
@@ -905,6 +927,14 @@ def brief_for(row):
     for why in impossible(row, b, e, walled):
         exp["refusal_ok"] = True
         text += " " + why
+    if (orr == "after shell" and to == "feature at a seam or pole" and op in ("fillet (constant)", "fillet (variable)")
+            and notch_cut(b, su, e, sig(0.12 * e), 0.5 * min(b["H"], e)) > float(TOL)):
+        # #218: the notch opens the void under the face, and the round's contact line on the notch's
+        # side lies r under the face, below the w wall, where that side is gone
+        exp["refusal_ok"] = True
+        text += (" The notch reaches past the %s mm wall into the void, and the round (%s mm%s) is wider than that wall, "
+                 "so where the notch opens the void the round has no face to roll on: a refusal is also correct."
+                 % (fmt(sig(0.06 * e)), fmt(sig(0.07 * e)), " or more" if op == "fillet (variable)" else ""))
     pt = placement_text(pl)
     if pt:
         text += " " + pt
