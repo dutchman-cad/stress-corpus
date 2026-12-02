@@ -935,6 +935,13 @@ def brief_for(row):
         text += (" The notch reaches past the %s mm wall into the void, and the round (%s mm%s) is wider than that wall, "
                  "so where the notch opens the void the round has no face to roll on: a refusal is also correct."
                  % (fmt(sig(0.06 * e)), fmt(sig(0.07 * e)), " or more" if op == "fillet (variable)" else ""))
+    if (orr == "after shell" and to == "feature at a seam or pole" and op in BLENDS and su in ("cylinder", "spline")
+            and abs(notch_cut(b, su, e, sig(0.12 * e), 0.5 * min(b["H"], e))) <= float(TOL)):
+        # #218: with vertical sides the notch's radius equals the wall, so its side touches the void along a
+        # vertical line; the fillet or chamfer above it leaves that line (the half torus's wall is thicker)
+        exp["refusal_ok"] = True
+        text += (" The notch's radius equals the %s mm wall, so its side touches the void along a line, where the "
+                 "wall is 0 mm thick, and no solid can have that: a refusal is also correct." % fmt(sig(0.06 * e)))
     pt = placement_text(pl)
     if pt:
         text += " " + pt
