@@ -511,8 +511,9 @@ def op_step(it, op, su, sc, fr, e, to, hollowed=False):
         it.add("solid.chamfer", edges=[[cx, cy - n / 2, fz + ln]], distance=pi)
         if su == "cylinder" and n >= fr["Wmin"]:
             # gen.op_step (#115): the boss continues the cylinder's side, so the thread runs the boss's
-            # straight part only, from the foot of the tip chamfer down to where the boss starts
-            it.add("solid.thread", face=[cx, cy - n / 2, fz + ln / 2], designation="M%sx%s" % (gen.fmt(n), gen.fmt(pi)),
+            # straight part only, from the foot of the tip chamfer down to where the boss starts. The face is
+            # picked halfway up that straight part: ln / 2 is the chamfer's foot edge when the chamfer is ln / 2
+            it.add("solid.thread", face=[cx, cy - n / 2, fz + (ln - pi) / 2], designation="M%sx%s" % (gen.fmt(n), gen.fmt(pi)),
                    modeled=True, extent="length", length=f3(ln - pi), **{"from": [cx, cy - n / 2, fz + ln - pi]})
         else:
             it.add("solid.thread", face=[cx, cy - n / 2, fz + ln / 2], designation="M%sx%s" % (gen.fmt(n), gen.fmt(pi)),
