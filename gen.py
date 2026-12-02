@@ -786,6 +786,7 @@ def in_reach(to, b, e, g, reach):
 DRAFT_DEG = 3.0   # the angle op_step asks for
 SMOOTH_DEG = 0.1  # two faces that meet within this angle of tangent leave no edge to round or chamfer
 BLENDS = ("fillet (constant)", "fillet (variable)", "chamfer")
+NOTCHED = ("edge chain around a corner", "feature at a seam or pole")   # preludes that cut a notch in the loop
 
 
 def draft_closes_at(su, scale):
@@ -820,7 +821,9 @@ def impossible(row, b, e, walled=False):
         # cap first leaves a rim instead, square to the sphere, and that edge is sharp)
         out.append("The flat cap face meets the sphere at only %s\u00b0, so the edge between them is smooth and "
                    "there is nothing to round or chamfer: a refusal is also correct." % ("%.3g" % b["edge_deg"]))
-    if op == "chamfer" and orr == "after fillet":
+    if op == "chamfer" and orr == "after fillet" and to not in NOTCHED:
+        # a notch cut after the round (step 2) leaves sharp edges in the loop, and the chamfer of that
+        # tangent chain can be built (SolidCraft 0.54.0, tangency-labs/solidcraft#24995)
         out.append("Step (1) already rounded this loop: the faces along the rounded edge meet tangentially, "
                    "so a chamfer has nothing to cut there and a refusal is also correct.")
     if op == "draft" and not walled:
