@@ -407,6 +407,12 @@ def op_step(op, b, e, scale, to=None, g=None, hollowed=False):
     if op == "thread":
         n, pi, ln = {"tiny": (1.6, 0.35, 1.6), "normal": (12, 1.75, 14), "huge": (100, 6, 120),
                      "extreme ratio": (1, 0.25, 0.5)}[scale]
+        if b["su"] == "cylinder" and n >= b["Wmin"]:
+            # #115: the boss is as wide as the cylinder, so its side runs on into the cylinder's side
+            return ("Add a Ø%s mm boss, %s mm tall, at %s and model an M%s × %s external thread over the boss only, "
+                    "with a %s mm chamfer at the tip. The boss is as wide as the cylinder, so its side runs on into the "
+                    "cylinder's side: the thread stops where the boss starts, %s mm below its tip." % (
+                        fmt(n), fmt(ln), C, fmt(n), fmt(pi), fmt(pi), fmt(ln)))
         return ("Add a Ø%s mm boss, %s mm tall, at %s and model an M%s × %s external thread over its full length, "
                 "with a %s mm chamfer at the tip." % (fmt(n), fmt(ln), C, fmt(n), fmt(pi), fmt(pi)))
     if op == "sheet-metal flange":
