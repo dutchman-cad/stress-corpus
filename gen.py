@@ -948,6 +948,28 @@ def brief_for(row):
         exp["refusal_ok"] = True
         text += (" The notch's radius equals the %s mm wall, so its side touches the void along a line, where the "
                  "wall is 0 mm thick, and no solid can have that: a refusal is also correct." % fmt(sig(0.06 * e)))
+    if op == "chamfer" and orr == "after fillet" and to == "edge chain around a corner":
+        # #123: the square notch cut through the round leaves its side walls under the round's trace, which
+        # reaches the outer side r under the face; a chamfer c down the side with c = r ends exactly there
+        c, r = pf(sig(0.05 * e)), pf(fillet_r(op, "first", e))
+        if c >= r:
+            exp["refusal_ok"] = True
+            text += (" The chamfer's %s mm down the side equals the %s mm round, so on the notch's side walls it ends "
+                     "exactly where the round meets the outer side, with no gap: a refusal is also correct." % (fmt(c), fmt(r)))
+        if su == "cylinder":
+            s, R = pf(sig(0.12 * e)), b["hu"]
+            room = math.sqrt((R - r) ** 2 - (R - s / 2.0) ** 2) - s / 2.0   # the top face beside the notch
+            if 2 * c > room:
+                exp["refusal_ok"] = True
+                text += (" Beside the notch the top face reaches only %s mm past its side walls, less than the %s mm "
+                         "across the face: a refusal is also correct." % (fmt(room), fmt(2 * c)))
+    if (orr == "after shell" and to == "edge chain around a corner" and op == "thread" and su == "cylinder"
+            and abs(pf(sig(0.12 * e)) / 2.0 - pf(sig(0.06 * e))) <= float(TOL)):
+        # #218: the square notch reaches in s/2 = w, so its back wall is tangent to the void's side along a line
+        exp["refusal_ok"] = True
+        text += (" The notch reaches %s mm in, the same as the wall, so its back wall touches the void along a line, "
+                 "where the wall is 0 mm thick, and no solid can have that: a refusal is also correct."
+                 % fmt(pf(sig(0.12 * e)) / 2.0))
     pt = placement_text(pl)
     if pt:
         text += " " + pt
