@@ -791,13 +791,13 @@ FEATURE = {"tangent edges": "boss", "coplanar faces": "pads", "vertex on an edge
 ROUND_FACE = ("cylinder", "cone", "sphere")   # the face the features stand on is a disc about C
 
 
-def in_reach(to, b, e, g, reach):
-    """True when the prelude feature stands within reach of the face's outer edge,
-    so a fillet or chamfer of that edge runs into it."""
+def feature_far(to, b, e, g):
+    """How far the prelude feature reaches from C toward +X, measured along the face (for a round
+    face, along the radius to its edge), or None when the topology adds no such feature."""
     hu = b["hu"]
     s = sig(0.12 * e)
     if to in ("tangent edges", "vertex on an edge", "thin wall near tolerance"):
-        return float(g) < reach
+        return hu - float(g)
     if to in ("coplanar faces", "self-touching body"):
         u0 = float(ex(inset(hu, e)))
         far = u0 + s / 2.0
@@ -807,8 +807,17 @@ def in_reach(to, b, e, g, reach):
                 far = math.hypot(u0 + s / 2.0, 1.5 * s)      # the second pad's outer +Y corner
             else:
                 far = math.hypot(u0, (s + float(g)) / 2.0) + s / 2.0
-        return far > hu - reach
-    return False
+        return far
+    return None
+
+
+def in_reach(to, b, e, g, reach):
+    """True when the prelude feature stands within reach of the face's outer edge,
+    so a fillet or chamfer of that edge runs into it."""
+    if to in ("tangent edges", "vertex on an edge", "thin wall near tolerance"):
+        return float(g) < reach
+    far = feature_far(to, b, e, g)
+    return far is not None and far > b["hu"] - reach
 
 
 DRAFT_DEG = 3.0   # the angle op_step asks for
@@ -948,6 +957,24 @@ def brief_for(row):
         exp["refusal_ok"] = True
         text += (" The notch's radius equals the %s mm wall, so its side touches the void along a line, where the "
                  "wall is 0 mm thick, and no solid can have that: a refusal is also correct." % fmt(sig(0.06 * e)))
+    if (op == "shell" and orr == "after fillet" and to in FEATURE and to != "thin wall near tolerance"
+            and not (su == "sphere" and b["edge_deg"] < SMOOTH_DEG)
+            and in_reach(to, b, e, g, fillet_r(op, "first", e))):
+        # tangency-labs/solidcraft#25732: the feature stands on the face the hollow removes and reaches
+        # past the round's tangent edge, so it overhangs the round, whose surface leaves the face's plane
+        # tangentially there. If the void runs up to that plane, the wall under it ends at the tangent
+        # edge, and the feature meets the rest of the body only along that curve
+        r = fillet_r(op, "first", e)
+        past = r - (b["hu"] - feature_far(to, b, e, g))
+        feat = FEATURE[to]
+        many = to in ("coplanar faces", "self-touching body")
+        exp["refusal_ok"] = True
+        text += (" Step (1)'s %s mm round moves the %s's outer edge %s mm inward, and the %s %s %s mm past that "
+                 "edge, over the round, which falls away from the face's plane there. If hollowing takes the void "
+                 "up to the removed face's plane, the wall ends at that edge, and the %s would touch the rest of "
+                 "the body only along the curve where %s underside%s meet%s the round: a refusal is also correct."
+                 % (fmt(r), b["F"], fmt(r), feat, "reach" if many else "reaches",
+                    ("%.6f" % sig(past, 5)).rstrip("0").rstrip("."), feat, "their" if many else "its", "s" if many else "", "" if many else "s"))
     pt = placement_text(pl)
     if pt:
         text += " " + pt
