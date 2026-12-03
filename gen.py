@@ -974,7 +974,7 @@ def brief_for(row):
                  "up to the removed face's plane, the wall ends at that edge, and the %s would touch the rest of "
                  "the body only along the curve where %s underside%s meet%s the round: a refusal is also correct."
                  % (fmt(r), b["F"], fmt(r), feat, "reach" if many else "reaches",
-                    ("%.6f" % sig(past, 5)).rstrip("0").rstrip("."), feat, "their" if many else "its", "s" if many else "", "" if many else "s"))
+                    ("%.5f" % past).rstrip("0").rstrip("."), feat, "their" if many else "its", "s" if many else "", "" if many else "s"))
     pt = placement_text(pl)
     if pt:
         text += " " + pt
