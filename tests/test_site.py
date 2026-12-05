@@ -79,6 +79,8 @@ class Site(unittest.TestCase):
                 releases = list(csv.reader(f))
             with open(root / 'site/results-by-release.csv', newline='', encoding='utf-8') as f:
                 rows = list(csv.reader(f))
+            with open(root / 'site/solidworks.csv', newline='', encoding='utf-8') as f:
+                solidworks = list(csv.reader(f))
         # the three lines carry no version, so no release is on the trend: the tables hold their headers only
         self.assertEqual(releases, [site.RELEASE_COLUMNS])
         self.assertEqual(rows, [site.ITEM_COLUMNS])
@@ -86,12 +88,16 @@ class Site(unittest.TestCase):
         parser = Elements()
         parser.feed(page)
         self.assertEqual(len(parser.ids), len(set(parser.ids)), 'Duplicate IDs break hash navigation')
-        self.assertEqual(parser.panels, ['overview', 'grid', 'progress', 'failures', 'issues', 'take-part'])
+        self.assertEqual(parser.panels, ['overview', 'grid', 'progress', 'failures', 'issues', 'solidworks', 'take-part'])
         for anchor in ['totals', 'failure-rate-by-release', 'run-time-by-release', 'before-stress-test-vs-now',
                        'the-grid', 'where-the-fails-are', 'current-failures-by-cause',
-                       'one-axis-at-a-time', 'fixed-since', 'issues-from-the-corpus', 'how-to-take-part']:
+                       'one-axis-at-a-time', 'fixed-since', 'issues-from-the-corpus', 'solidworks-vs-solidcraft',
+                       'solidworks-by-axis', 'solidworks-run-time', 'how-solidworks-was-run', 'how-to-take-part']:
             self.assertIn(anchor, parser.ids)
         self.assertNotIn('@@', page)
+        # no SolidWorks results in this repository: the tab says so, and the table has its header only
+        self.assertIn('No SolidWorks results to compare with yet.', page)
+        self.assertEqual(solidworks, [site.SOLIDWORKS_COLUMNS])
         content = site.static_content(data)
         self.assertEqual(content['stats'].count('class="stat"'), 6)
         self.assertIn('<b>3</b><span>Items</span>', content['stats'])
@@ -201,6 +207,60 @@ class Site(unittest.TestCase):
         content = site.static_content(data)
         self.assertNotIn('<svg', content['trend'])
         self.assertIn('No run so far recorded how long each item took', content['times'])
+
+    def test_solidworks_is_compared_with_solidcrafts_newest_full_run(self):
+        ids = ['T%d' % n for n in range(6)]
+        items = [dict(id=i, operation='shell' if n < 3 else 'draft', surface='plane', topology='clean', gap='none',
+                      placement='origin', scale='normal', order='none', expected=dict(bodies=1, refusal_ok=False))
+                 for n, i in enumerate(ids)]
+        items[4]['expected']['refusal_ok'] = True   # a refusal the corpus accepts
+        sc = lambda i, outcome, version, **more: dict(id=i, pipeline='solidcraft', outcome=outcome, version=version, **more)
+        old = [sc(i, 'wrong-refusal', 'solidcraft 0.1.0', signature='no @ shell') for i in ids]
+        new = [sc(ids[0], 'correct', 'solidcraft 0.2.0', seconds=1.0, jobs=4),
+               sc(ids[1], 'wrong-refusal', 'solidcraft 0.2.0', seconds=2.0, jobs=4, signature='no @ shell'),
+               sc(ids[2], 'hang', 'solidcraft 0.2.0', seconds=120.0, jobs=4),
+               sc(ids[3], 'correct', 'solidcraft 0.2.0', seconds=4.0, jobs=4),
+               sc(ids[4], 'wrong-refusal', 'solidcraft 0.2.0', seconds=5.0, jobs=4),
+               sc(ids[5], 'skipped', 'solidcraft 0.2.0')]
+        sw = lambda i, outcome, build, **more: dict(id=i, pipeline='solidworks', outcome=outcome, version='SW 2027',
+                                                    seconds=build + 0.5, phases=dict(build=build), **more)
+        lines = {r['id']: r for r in [
+            sw(ids[0], 'wrong-refusal', 3.0, signature='no feature @ solid.shell'), sw(ids[1], 'correct', 2.0),
+            sw(ids[2], 'wrong-refusal', 1.0), sw(ids[3], 'correct', 6.0), sw(ids[4], 'wrong-refusal', 8.0),
+            sw(ids[5], 'correct', 1.0)]}
+        cmp = site.solidworks_comparison(items, old + new, lines)
+        # against 0.2.0, the newest full run; T5 is left out (SolidCraft skipped it); T4's refusal is accepted now
+        self.assertEqual((cmp['solidworks'], cmp['solidcraft'], cmp['items']), ('SW 2027', '0.2.0', 5))
+        self.assertEqual(cmp['left_out'], dict(solidworks=0, solidcraft=1))
+        self.assertEqual(cmp['counts']['solidworks']['correct-refusal'], 1)
+        self.assertEqual(cmp['counts']['solidcraft']['hang'], 1)
+        self.assertEqual(cmp['agree'], dict(both_pass=2, solidworks_fails=['T0'], solidcraft_fails=['T1'],
+                                            both_fail=['T2']))
+        self.assertEqual(cmp['axes']['operation'], [['draft', 2, 0, 0], ['shell', 3, 2, 2]])
+        # SolidCraft's hang is counted, not timed
+        self.assertEqual(cmp['op_times'], [['draft', 2, 7.0, 4.5], ['shell', 3, 2.0, 1.5]])
+        t = cmp['times']
+        self.assertEqual((t['solidworks_steps']['median'], t['solidworks']['median']), (3.0, 3.5))
+        self.assertEqual((t['solidcraft']['timed'], t['solidcraft']['hangs'], t['solidcraft']['median']), (4, 1, 3.0))
+        table = site.solidworks_table(items, old + new, lines)
+        self.assertEqual(table[0], site.SOLIDWORKS_COLUMNS)
+        self.assertEqual(dict(zip(table[0], table[1]))['solidworks_signature'], 'no feature @ solid.shell')
+        self.assertEqual([r[:9] for r in table[5:]], [
+            ['T4', 'correct-refusal', 8.5, 8.0, '', '0.2.0', 'correct-refusal', 5.0, ''],
+            ['T5', 'correct', 1.5, 1.0, '', '0.2.0', 'skipped', '', '']])
+        content = site.static_content(dict(results={}, items=[], issues=dict(issues=[], updated=''), progress={},
+                                           compare=None, causes=[], fixed=dict(groups=[], per_pipeline={}), values={},
+                                           trend=dict(releases=[], partial=[]), solidworks=cmp))
+        for needle in ('On the 5 items both ran, SW 2027 failed 2 (40.00%) and SolidCraft 0.2.0 failed 2 (40.00%).',
+                       'SolidWorks fails and SolidCraft 0.2.0 passes: 1 item<', '<p>T0</p>', '1 more that SolidCraft did not',
+                       'solidworks.csv'):
+            self.assertIn(needle, content['solidworks-summary'])
+        self.assertIn('<td style="white-space:normal">shell</td><td style="white-space:normal">3</td>',
+                      content['solidworks-axes'])
+        self.assertIn('<b>3.00 s</b>', content['solidworks-times'])
+        self.assertIn('1.6×', content['solidworks-times'])   # draft: 7.0 s against 4.5 s
+        self.assertIsNone(site.solidworks_comparison(items, old + new, {}))
+        self.assertIsNone(site.solidworks_comparison(items, [], lines))
 
     def test_progress_counts_snapshot_failures_and_regressions_per_route(self):
         comparison = dict(then={

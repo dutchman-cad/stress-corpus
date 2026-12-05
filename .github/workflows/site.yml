@@ -6,6 +6,7 @@ on:
     paths:
       - "results/**"
       - "items.jsonl"
+      - "comparisons/**"
       - "tools/site.py"
       - "tools/issues.py"
       - "known.json"
