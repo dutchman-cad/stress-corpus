@@ -88,13 +88,14 @@ class Site(unittest.TestCase):
         parser = Elements()
         parser.feed(page)
         self.assertEqual(len(parser.ids), len(set(parser.ids)), 'Duplicate IDs break hash navigation')
-        self.assertEqual(parser.panels, ['overview', 'grid', 'progress', 'failures', 'issues', 'solidworks', 'take-part'])
+        self.assertEqual(parser.panels, ['overview', 'grid', 'progress', 'failures', 'issues', 'solidworks'])
         for anchor in ['totals', 'failure-rate-by-release', 'run-time-by-release', 'before-stress-test-vs-now',
                        'the-grid', 'where-the-fails-are', 'current-failures-by-cause',
                        'one-axis-at-a-time', 'fixed-since', 'issues-from-the-corpus', 'solidworks-vs-solidcraft',
-                       'solidworks-by-axis', 'solidworks-run-time', 'how-solidworks-was-run', 'how-to-take-part']:
+                       'solidworks-by-axis', 'solidworks-run-time', 'how-solidworks-was-run']:
             self.assertIn(anchor, parser.ids)
         self.assertNotIn('@@', page)
+        self.assertNotIn('take-part', page)
         # no SolidWorks results in this repository: the tab says so, and the table has its header only
         self.assertIn('No SolidWorks results to compare with yet.', page)
         self.assertEqual(solidworks, [site.SOLIDWORKS_COLUMNS])
