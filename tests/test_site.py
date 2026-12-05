@@ -147,6 +147,10 @@ class Site(unittest.TestCase):
         self.assertEqual((t['timed'], t['hangs'], t['jobs'], t['over10']), (8, 1, [4], 4))
         self.assertEqual((t['median'], t['p90'], t['slowest']), (7.5, 12.0, 12.0))
         self.assertEqual(t['total'], 0.5 + 3.0 + 1.0 + 2.0 + 4 * 12.0)
+        # a release with only some of its items timed (failures run again with the newer checker) has no times
+        for r in new[2:]:
+            r.pop('seconds', None)
+        self.assertIsNone(site.trend(items, old + new)['releases'][1]['times'])
 
     def test_trend_sections_render_without_script(self):
         releases = [dict(release='0.1.0', run=200, failed=40, recorded_failed=50, recorded_run=200, fixed=None, broke=None,
