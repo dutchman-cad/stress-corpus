@@ -74,6 +74,15 @@ class Site(unittest.TestCase):
                     self.assertEqual(site.main(), 0)
             page = (root / 'site/index.html').read_text()
             self.assertEqual(json.loads((root / 'site/data.json').read_text()), data)
+            import csv
+            with open(root / 'site/releases.csv', newline='', encoding='utf-8') as f:
+                releases = list(csv.reader(f))
+            with open(root / 'site/results-by-release.csv', newline='', encoding='utf-8') as f:
+                rows = list(csv.reader(f))
+        # the three lines carry no version, so no release is on the trend: the tables hold their headers only
+        self.assertEqual(releases, [site.RELEASE_COLUMNS])
+        self.assertEqual(rows, [site.ITEM_COLUMNS])
+        self.assertNotIn('releases.csv', page)
         parser = Elements()
         parser.feed(page)
         self.assertEqual(len(parser.ids), len(set(parser.ids)), 'Duplicate IDs break hash navigation')
@@ -147,6 +156,22 @@ class Site(unittest.TestCase):
         self.assertEqual((t['timed'], t['hangs'], t['jobs'], t['over10']), (8, 1, [4], 4))
         self.assertEqual((t['median'], t['p90'], t['slowest']), (7.5, 12.0, 12.0))
         self.assertEqual(t['total'], 0.5 + 3.0 + 1.0 + 2.0 + 4 * 12.0)
+        # the same numbers as tables: a row per release, and a row per item and release
+        releases, rows = site.csv_tables([dict(i, operation='shell') for i in items], old + some + new)
+        self.assertEqual(releases[0], site.RELEASE_COLUMNS)
+        self.assertEqual([dict(zip(releases[0], r)) for r in releases[1:]][1], dict(
+            release='0.2.0', items_run=9, failed=2, failure_rate_pct='22.22', correct=6, correct_refusal=1,
+            wrong_refusal=0, wrong_result=1, hang=1, crash=0, skipped=1, failed_as_recorded=2,
+            items_run_as_recorded=9, failure_rate_as_recorded_pct='22.22', newly_passing=1, newly_failing=1,
+            items_timed=8, median_s=7.5, p90_s=12.0, p99_s=12.0, slowest_s=12.0, over_10_s=4, total_s=54.5, jobs='4'))
+        self.assertEqual(dict(zip(releases[0], releases[1]))['median_s'], '')
+        self.assertEqual(len(rows), 1 + 2 * len(ids))
+        by = {(r[0], r[1]): dict(zip(rows[0], r)) for r in rows[1:]}
+        self.assertEqual(by[(ids[0], '0.1.0')], dict(
+            id=ids[0], release='0.1.0', outcome='correct-refusal', outcome_as_recorded='wrong-refusal', seconds='',
+            jobs='', signature='no @ shell', operation='shell', surface='', topology='', gap='', placement='',
+            scale='', order=''))
+        self.assertEqual((by[(ids[1], '0.2.0')]['seconds'], by[(ids[1], '0.2.0')]['jobs']), (3.0, 4))
         # a release with only some of its items timed (failures run again with the newer checker) has no times
         for r in new[2:]:
             r.pop('seconds', None)
@@ -169,6 +194,9 @@ class Site(unittest.TestCase):
             self.assertIn(needle, content['trend'])
         for needle in ('<b>0.80 s</b>', '4.25 s', '61.0 s', '118 s', '2.0 h', 'Not recorded for 0.1.0'):
             self.assertIn(needle, content['times'])
+        for part in ('trend', 'times'):
+            for name in ('releases.csv', 'results-by-release.csv'):
+                self.assertIn('<a href="%s">' % name, content[part])
         data['trend'] = dict(releases=releases[:1], partial=[])
         content = site.static_content(data)
         self.assertNotIn('<svg', content['trend'])

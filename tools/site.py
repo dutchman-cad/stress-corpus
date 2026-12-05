@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Build the public results page: site/index.html and site/data.json.
+"""Build the public results page: site/index.html and site/data.json, and the same numbers as
+tables for other programs: site/releases.csv and site/results-by-release.csv.
 
 Reads items.jsonl and results/*.jsonl from the repository root. Standard library only.
 """
+import csv
 import glob
 import json
 import os
@@ -39,19 +41,13 @@ def short_brief(text, limit=120):
 
 
 def build():
-    items = []
-    with open(os.path.join(ROOT, "items.jsonl"), encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                items.append(json.loads(line))
-    items.sort(key=lambda i: i["id"])
+    items = read_items()
     index = {it["id"]: n for n, it in enumerate(items)}
     values = {a: sorted({it[a] for it in items}) for a in AXES}
     pos = {a: {v: n for n, v in enumerate(values[a])} for a in AXES}
     rows = [[it["id"]] + [pos[a][it[a]] for a in AXES] + [short_brief(it.get("brief"))] for it in items]
 
     results = {}
-    lines = []     # every SolidCraft line; within a release a later line is the newer one
     builds = {}    # pipeline -> item index -> build of the newest re-run
     earlier = {}   # (pipeline, id) -> every first-run record
     reruns = []
@@ -65,7 +61,6 @@ def build():
                 n = index.get(r.get("id"))
                 if n is None or r.get("outcome") not in OUTCOMES or not ours(r):
                     continue
-                lines.append(r)
                 if r.get("rerun_of"):
                     reruns.append(r)
                 else:
@@ -92,7 +87,7 @@ def build():
         "fixed": fixed,
         "causes": current_causes(latest.values(), issues),
         "history": history_totals(latest.values()),
-        "trend": trend(items, lines),
+        "trend": trend(items, solidcraft_lines(index)),
         "compare": comparison,
         "progress": progress_totals(comparison, results),
         "repo": REPO,
@@ -161,17 +156,9 @@ def trend(items, lines):
     lines say (`seconds`). A release whose lines cover under FULL_RUN of the corpus (a re-check of
     some failures) is left out and named in `partial`."""
     by_id = {it["id"]: it for it in items}
-    releases = {}
-    for r in lines:
-        label = release_of(r)
-        if label:
-            releases.setdefault(label, {})[r["id"]] = r
-    full, partial = [], []
-    for label in sorted(releases, key=release_key):
-        recs = releases[label]
-        if len(recs) < FULL_RUN * len(items):
-            partial.append({"release": label, "items": len(recs)})
-            continue
+    runs, partial = full_runs(items, lines)
+    full = []
+    for label, recs in runs:
         now = {iid: rejudged(r, by_id[iid]) for iid, r in recs.items()}
         counts = {o: 0 for o in OUTCOMES}
         recorded = {o: 0 for o in OUTCOMES}
@@ -194,6 +181,87 @@ def trend(items, lines):
     for entry in full:
         del entry["_now"]
     return {"releases": full, "partial": partial}
+
+
+def full_runs(items, lines):
+    """The lines by release, oldest release first: ([(release, {item id: its newest line})] for
+    the releases whose lines cover at least FULL_RUN of the corpus, and the rest as
+    [{release, items}])."""
+    releases = {}
+    for r in lines:
+        label = release_of(r)
+        if label:
+            releases.setdefault(label, {})[r["id"]] = r
+    full, partial = [], []
+    for label in sorted(releases, key=release_key):
+        recs = releases[label]
+        if len(recs) < FULL_RUN * len(items):
+            partial.append({"release": label, "items": len(recs)})
+        else:
+            full.append((label, recs))
+    return full, partial
+
+
+RELEASE_COLUMNS = ["release", "items_run", "failed", "failure_rate_pct", "correct", "correct_refusal",
+                   "wrong_refusal", "wrong_result", "hang", "crash", "skipped", "failed_as_recorded",
+                   "items_run_as_recorded", "failure_rate_as_recorded_pct", "newly_passing", "newly_failing",
+                   "items_timed", "median_s", "p90_s", "p99_s", "slowest_s", "over_10_s", "total_s", "jobs"]
+ITEM_COLUMNS = ["id", "release", "outcome", "outcome_as_recorded", "seconds", "jobs", "signature"] + AXES
+
+
+def csv_tables(items, lines):
+    """The trend as two tables, each a list of rows under its header: one row per release on the
+    trend (RELEASE_COLUMNS: the page's two tables side by side), and one row per item and release
+    (ITEM_COLUMNS: the outcome by today's expectations and as recorded, how long the item took
+    where the line says, the failure's signature, and the item's axes). An empty cell is a value
+    that is not there: a release with no times, a line with no `seconds`."""
+    by_id = {it["id"]: it for it in items}
+    pct = lambda a, b: "%.2f" % (100 * a / b) if b else ""
+    blank = lambda v: "" if v is None else v
+    releases = []
+    for r in trend(items, lines)["releases"]:
+        c, t = r["counts"], r["times"] or {}
+        releases.append([r["release"], r["run"], r["failed"], pct(r["failed"], r["run"]), c["correct"],
+                         c["correct-refusal"], c["wrong-refusal"], c["wrong-result"], c["hang"], c["crash"],
+                         c["skipped"], r["recorded_failed"], r["recorded_run"],
+                         pct(r["recorded_failed"], r["recorded_run"]), blank(r["fixed"]), blank(r["broke"]),
+                         blank(t.get("timed")), blank(t.get("median")), blank(t.get("p90")), blank(t.get("p99")),
+                         blank(t.get("slowest")), blank(t.get("over10")),
+                         "" if not t else round(t["total"], 2), " ".join(str(j) for j in t.get("jobs", []))])
+    rows = []
+    for label, recs in full_runs(items, lines)[0]:
+        for iid in sorted(recs):
+            r, item = recs[iid], by_id[iid]
+            number = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else ""
+            rows.append([iid, label, rejudged(r, item), r["outcome"], number(r.get("seconds")),
+                         number(r.get("jobs")), " ".join(str(r.get("signature") or "").split())]
+                        + [item.get(a, "") for a in AXES])
+    return [RELEASE_COLUMNS] + releases, [ITEM_COLUMNS] + rows
+
+
+def solidcraft_lines(index):
+    """Every SolidCraft results line with an item of the corpus and a known outcome, in the order
+    the files hold them: within a release a later line is the newer one."""
+    lines = []
+    for path in sorted(glob.glob(os.path.join(ROOT, "results", "*.jsonl"))):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                if r.get("id") in index and r.get("outcome") in OUTCOMES and ours(r):
+                    lines.append(r)
+    return lines
+
+
+def read_items():
+    items = []
+    with open(os.path.join(ROOT, "items.jsonl"), encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                items.append(json.loads(line))
+    items.sort(key=lambda i: i["id"])
+    return items
 
 
 def times(records, run):
@@ -402,6 +470,12 @@ def fixed_since(reruns, earlier, issues):
     return {"checked": checked, "still": still, "groups": out, "per_pipeline": per_pipeline}
 
 
+DOWNLOADS = ('<p class="mut downloads">As tables for a spreadsheet or a script: <a href="releases.csv">releases.csv</a> '
+             '(one row per release: these numbers and the run times) and <a href="results-by-release.csv">'
+             'results-by-release.csv</a> (one row per item and release: its outcome, how long it took where that was '
+             'recorded, the error and the item\'s axes).</p>')
+
+
 def static_content(data):
     """Readable, complete result sections for browsers without JavaScript."""
     from html import escape
@@ -512,7 +586,7 @@ def static_content(data):
         if tr['partial']:
             note += ' Not shown, because only some items were run on them: ' + ', '.join(
                 '%s (%s items)' % (e(short_release(p['release'])), num(p['items'])) for p in tr['partial']) + '.'
-        note += '</p>'
+        note += '</p>' + DOWNLOADS
         return '<p>' + lead + '</p>' + trend_chart(rel) + table_full(
             ['Release', 'Items run', 'Failed', 'Failure rate', 'Wrong refusals', 'Hangs', 'Wrong results and crashes',
              'Failure rate as recorded', 'Newly passing', 'Newly failing'], rows) + note
@@ -537,7 +611,8 @@ def static_content(data):
         if missing:
             note += ' Not recorded for ' + e(', '.join(missing)) + '.'
         return table_full(['Release', 'Items timed', 'Median', '90th percentile', '99th percentile', 'Slowest',
-                           'Over 10 s', 'Hangs', 'Total', 'At a time'], rows) + note + '</p>'
+                           'Over 10 s', 'Hangs', 'Total', 'At a time'], rows) + note + '</p>' + DOWNLOADS.replace(
+                               'class="mut downloads"', 'class="mut"')
 
     c = counts('solidcraft')
     fixed = data['progress'].get('solidcraft', {}).get('fixed', 0)
@@ -623,6 +698,11 @@ def main():
     page = re.sub(r"@@FALLBACK:([\w-]+)@@", lambda m: content.get(m[1], ""), page)
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
+    items = read_items()
+    tables = csv_tables(items, solidcraft_lines({it["id"] for it in items}))
+    for name, table in zip(("releases.csv", "results-by-release.csv"), tables):
+        with open(os.path.join(out, name), "w", encoding="utf-8", newline="") as f:
+            csv.writer(f, lineterminator="\n").writerows(table)
     done = sum(1 for p in data["results"].values() for v in p.values() if v[0] not in (6, 7))
     print(f"wrote site/index.html ({len(page)} bytes), {done} results with an outcome")
     return 0
