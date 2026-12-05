@@ -183,7 +183,7 @@ def trend(items, lines):
                  "failed": sum(counts[o] for o in FAILURES),
                  "recorded_failed": sum(recorded[o] for o in FAILURES),
                  "recorded_run": sum(v for o, v in recorded.items() if o not in ("skipped", "source-failed")),
-                 "fixed": None, "broke": None, "times": times(recs.values()), "_now": now}
+                 "fixed": None, "broke": None, "times": times(recs.values(), run), "_now": now}
         if full:
             before = full[-1]["_now"]
             both = [i for i in now if i in before and "skipped" not in (now[i], before[i])
@@ -196,20 +196,22 @@ def trend(items, lines):
     return {"releases": full, "partial": partial}
 
 
-def times(records):
+def times(records, run):
     """How long a release's items took, from the lines that say (`seconds`, the checker's wall
-    clock for the item's script); None when none does. A hang is counted, not timed: it ran to
-    the limit."""
+    clock for the item's script); None unless at least FULL_RUN of the `run` items that were run
+    have a time or hung (a few failures timed in a re-check say nothing about the release). A
+    hang is counted, not timed: it ran to the limit."""
     took = sorted(r["seconds"] for r in records
                   if r["outcome"] not in ("hang", "skipped", "source-failed")
                   and isinstance(r.get("seconds"), (int, float)) and not isinstance(r.get("seconds"), bool))
-    if not took:
+    hangs = sum(r["outcome"] == "hang" for r in records)
+    if not took or len(took) + hangs < FULL_RUN * run:
         return None
     jobs = sorted({r["jobs"] for r in records if isinstance(r.get("jobs"), int) and not isinstance(r.get("jobs"), bool)})
     return {"timed": len(took), "median": statistics.median(took), "p90": percentile(took, 90),
             "p99": percentile(took, 99), "slowest": took[-1], "total": sum(took),
             "over10": sum(t > 10 for t in took),
-            "hangs": sum(r["outcome"] == "hang" for r in records), "jobs": jobs}
+            "hangs": hangs, "jobs": jobs}
 
 
 def snapshot_results(index):
