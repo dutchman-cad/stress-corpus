@@ -149,7 +149,7 @@ class Site(unittest.TestCase):
         self.assertEqual(t['total'], 0.5 + 3.0 + 1.0 + 2.0 + 4 * 12.0)
         # a release with only some of its items timed (failures run again with the newer checker) has no times
         for r in new[2:]:
-            del r['seconds']
+            r.pop('seconds', None)
         self.assertIsNone(site.trend(items, old + new)['releases'][1]['times'])
 
     def test_trend_sections_render_without_script(self):
