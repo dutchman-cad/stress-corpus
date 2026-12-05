@@ -17,7 +17,8 @@ items.jsonl. One JSON object per line:
   python3 scripts.py --batch 7            # scripts/batch-07.jsonl, the items of Batch 07
   python3 scripts.py                      # scripts.jsonl, every item
   python3 scripts.py --check CLI FILE [--jobs J] [--results results/batch-07.jsonl]
-      Runs FILE's scripts through solidcraft-cli, J at a time (4), and writes check.jsonl:
+      Runs FILE's scripts through solidcraft-cli, J at a time (4), and writes check.jsonl
+      (each item's outcome, and `seconds`, how long its script took on the wall clock):
       the README's outcome per item (correct, wrong-result, correct-refusal, wrong-refusal,
       crash, hang, skipped) with the detail. --results also writes the batch results file in
       the README's format (pipeline "solidcraft", the CLI's version).
@@ -29,6 +30,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 import gen
 
@@ -669,20 +671,29 @@ def hang_step(cli, tmp, r):
 
 
 def check_one(cli, tmp, r):
-    """One item through the CLI, as one of the README's outcomes."""
-    exp = r["expected"] or {}
+    """One item through the CLI, as one of the README's outcomes, with `seconds`: how long the
+    item's script took on the wall clock (the time limit for a hang; none for an item with no
+    script)."""
     if not r["script"]:
         return {"id": r["id"], "outcome": "skipped", "detail": "no script: " + r["unsupported"]}
     path = os.path.join(tmp, r["id"] + ".json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(r["script"], f)
+    start = time.monotonic()
     try:
         p = subprocess.run([cli, "run", path, "--param-check", "strict"], capture_output=True,
                            text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
         step = hang_step(cli, tmp, r) or "the whole script"
         return {"id": r["id"], "outcome": "hang", "detail": "no result in %d s, running %s" % (TIMEOUT_S, step),
-                "signature": "no result within %d s @ %s" % (TIMEOUT_S, step)}
+                "signature": "no result within %d s @ %s" % (TIMEOUT_S, step), "seconds": float(TIMEOUT_S)}
+    seconds = round(time.monotonic() - start, 2)
+    return dict(judge(r, p), seconds=seconds)
+
+
+def judge(r, p):
+    """The outcome of item `r` whose script the CLI ran to the end as the finished process `p`."""
+    exp = r["expected"] or {}
     text = p.stderr + p.stdout
     if p.returncode != 0:
         if "panick" in text.lower() or p.returncode not in (1, 2):
@@ -741,9 +752,11 @@ def check(cli, source, jobs=4, results=None, report="check.jsonl"):
             for res in done:
                 line = {"id": res["id"], "pipeline": "solidcraft", "outcome": res["outcome"],
                         "version": version, "build": version, "link": ""}
-                for k in ("signature", "measured"):
+                for k in ("signature", "measured", "seconds"):
                     if k in res:
                         line[k] = res[k]
+                if "seconds" in res:
+                    line["jobs"] = jobs  # how many ran at a time: times compare at the same number
                 fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     print("checked %d items: %s" % (len(recs), counts), file=sys.stderr)
 

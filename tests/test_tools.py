@@ -61,6 +61,18 @@ class CheckResults(unittest.TestCase):
             errs, _ = check_results.check_file(p, ITEMS)
         self.assertTrue(any("re-checking b1 on b2" in e for e in errs), errs)
 
+    def test_seconds_and_jobs_are_numbers(self):
+        line = dict(id=next(iter(ITEMS)), pipeline="solidcraft", outcome="correct",
+                    version="solidcraft-cli 0.55.0", link="")
+        for extra in (dict(seconds=0), dict(seconds=1.25, jobs=4), dict(seconds=120.0, jobs=1)):
+            self.assertEqual(check_results.check_line(dict(line, **extra), ITEMS, "f:1")[0], [])
+        for extra, needle in ((dict(seconds="1.2"), '"seconds" must be'), (dict(seconds=-1), '"seconds" must be'),
+                              (dict(seconds=True), '"seconds" must be'), (dict(seconds=float("nan")), '"seconds" must be'),
+                              (dict(jobs=0), '"jobs" must be'), (dict(jobs=2.5), '"jobs" must be')):
+            errs, _ = check_results.check_line(dict(line, **extra), ITEMS, "f:1")
+            self.assertEqual(len(errs), 1, extra)
+            self.assertIn(needle, errs[0])
+
     def test_main_exit_codes(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(check_results.main([GOOD]), 0)

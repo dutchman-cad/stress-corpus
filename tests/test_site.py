@@ -78,7 +78,7 @@ class Site(unittest.TestCase):
         parser.feed(page)
         self.assertEqual(len(parser.ids), len(set(parser.ids)), 'Duplicate IDs break hash navigation')
         self.assertEqual(parser.panels, ['overview', 'grid', 'progress', 'failures', 'issues', 'take-part'])
-        for anchor in ['totals', 'before-stress-test-vs-now',
+        for anchor in ['totals', 'failure-rate-by-release', 'run-time-by-release', 'before-stress-test-vs-now',
                        'the-grid', 'where-the-fails-are', 'current-failures-by-cause',
                        'one-axis-at-a-time', 'fixed-since', 'issues-from-the-corpus', 'how-to-take-part']:
             self.assertIn(anchor, parser.ids)
@@ -102,6 +102,73 @@ class Site(unittest.TestCase):
         self.assertIn('Failed before stress test; now passing', content['stats'])
         # regressions are no longer highlighted: no tab badge, even with some
         self.assertEqual('', content['regressions'])
+
+    def test_trend_judges_every_release_by_todays_expectations(self):
+        ids = ['T%d' % n for n in range(10)]
+        items = [dict(id=i, expected=dict(bodies=1, refusal_ok=False)) for i in ids]
+        items[0]['expected']['refusal_ok'] = True      # a refusal the corpus has come to accept
+        items[1]['expected']['volume_mm3'] = 100.0     # a volume the corpus has since added
+        line = lambda i, outcome, version, **more: dict(id=i, pipeline='solidcraft', outcome=outcome,
+                                                        version=version, **more)
+        old = [line(ids[0], 'wrong-refusal', 'solidcraft 0.1.0', signature='no @ shell'),
+               line(ids[1], 'correct', 'solidcraft 0.1.0', measured=dict(bodies=1, volume_mm3=90.0)),
+               line(ids[2], 'hang', 'solidcraft 0.1.0', signature='no result @ fillet'),
+               line(ids[3], 'wrong-refusal', 'solidcraft 0.1.0', signature='no @ draft'),
+               line(ids[4], 'skipped', 'solidcraft 0.1.0')]
+        old += [line(i, 'correct', 'solidcraft 0.1.0', measured=dict(bodies=1)) for i in ids[5:]]
+        # the hang, run again alone on the same release, has its result: the later line is the release's
+        old.append(line(ids[2], 'correct', 'solidcraft 0.1.0', rerun_of='solidcraft 0.1.0', measured=dict(bodies=1)))
+        new = [line(ids[0], 'correct-refusal', 'solidcraft-cli 0.2.0', rerun_of='solidcraft 0.1.0', seconds=0.5, jobs=4),
+               line(ids[1], 'wrong-result', 'solidcraft-cli 0.2.0', rerun_of='solidcraft 0.1.0', seconds=3.0, jobs=4,
+                    measured=dict(bodies=1, volume_mm3=90.0), signature='90 where 100 @ result'),
+               line(ids[2], 'correct', 'solidcraft-cli 0.2.0', rerun_of='solidcraft 0.1.0', seconds=1.0, jobs=4),
+               line(ids[3], 'correct', 'solidcraft-cli 0.2.0', rerun_of='solidcraft 0.1.0', seconds=2.0, jobs=4),
+               line(ids[4], 'skipped', 'solidcraft-cli 0.2.0', rerun_of='solidcraft 0.1.0'),
+               line(ids[5], 'hang', 'solidcraft-cli 0.2.0', rerun_of='solidcraft 0.1.0', seconds=120.0, jobs=4,
+                    signature='no result @ shell')]
+        new += [line(i, 'correct', 'solidcraft-cli 0.2.0', rerun_of='solidcraft 0.1.0', seconds=12.0, jobs=4)
+                for i in ids[6:]]
+        some = [line(ids[3], 'correct', 'solidcraft main abc1234', rerun_of='solidcraft 0.1.0')]
+        tr = site.trend(items, old + some + new)
+        self.assertEqual([r['release'] for r in tr['releases']], ['0.1.0', '0.2.0'])
+        self.assertEqual(tr['partial'], [dict(release='main abc1234', items=1)])
+        first, second = tr['releases']
+        # 0.1.0 as recorded: two wrong refusals of nine run (the hang was run again and built). By today's
+        # expectations: the accepted refusal passes, and the volume that is 10% off fails
+        self.assertEqual((first['recorded_failed'], first['recorded_run']), (2, 9))
+        self.assertEqual((first['failed'], first['run']), (2, 9))
+        self.assertEqual(first['counts']['correct-refusal'], 1)
+        self.assertEqual(first['counts']['wrong-result'], 1)
+        self.assertEqual((first['fixed'], first['broke'], first['times']), (None, None, None))
+        # 0.2.0: the draft now builds (fixed); one item hangs (broke); the two the corpus corrected do not count
+        self.assertEqual((second['failed'], second['run']), (2, 9))
+        self.assertEqual((second['fixed'], second['broke']), (1, 1))
+        t = second['times']
+        self.assertEqual((t['timed'], t['hangs'], t['jobs'], t['over10']), (8, 1, [4], 4))
+        self.assertEqual((t['median'], t['p90'], t['slowest']), (7.5, 12.0, 12.0))
+        self.assertEqual(t['total'], 0.5 + 3.0 + 1.0 + 2.0 + 4 * 12.0)
+
+    def test_trend_sections_render_without_script(self):
+        releases = [dict(release='0.1.0', run=200, failed=40, recorded_failed=50, recorded_run=200, fixed=None, broke=None,
+                         times=None, counts=dict({o: 0 for o in site.OUTCOMES}, **{'wrong-refusal': 30, 'hang': 10})),
+                    dict(release='0.2.0-nightly.20261126', run=200, failed=20, recorded_failed=20, recorded_run=200, fixed=25,
+                         broke=5, counts=dict({o: 0 for o in site.OUTCOMES}, **{'wrong-refusal': 18, 'hang': 2}),
+                         times=dict(timed=198, median=0.8, p90=4.25, p99=61.0, slowest=118.0, total=7200.0, over10=9,
+                                    hangs=2, jobs=[8]))]
+        data = dict(results={}, items=[], issues=dict(issues=[], updated=''), progress={}, compare=None, causes=[],
+                    fixed=dict(groups=[], per_pipeline={}), values={},
+                    trend=dict(releases=releases, partial=[dict(release='0.1.5', items=12)]))
+        content = site.static_content(data)
+        for needle in ('On 0.2.0 nightly 11-26, 20 of 200 items run failed (10.00%).', 'On 0.1.0 it was 20.00%.',
+                       '25 failing items pass and 5 passing items fail', '<svg class="trend-chart"',
+                       '<td style="white-space:normal"><b>20.00%</b></td>', '25.00%', '0.1.5 (12 items)'):
+            self.assertIn(needle, content['trend'])
+        for needle in ('<b>0.80 s</b>', '4.25 s', '61.0 s', '118 s', '2.0 h', 'Not recorded for 0.1.0'):
+            self.assertIn(needle, content['times'])
+        data['trend'] = dict(releases=releases[:1], partial=[])
+        content = site.static_content(data)
+        self.assertNotIn('<svg', content['trend'])
+        self.assertIn('No run so far recorded how long each item took', content['times'])
 
     def test_progress_counts_snapshot_failures_and_regressions_per_route(self):
         comparison = dict(then={

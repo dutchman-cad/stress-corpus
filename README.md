@@ -68,7 +68,7 @@ Combinations that cannot be built (for example a sheet-metal bend on a sphere) a
 `scripts.py` gives an item a runnable `solidcraft-cli` command script. It uses `gen.py`'s own numbers, so the script builds what the brief prints, gap and placement included. It never changes `items.jsonl`. Each line holds `id`, `script` (or `null`), `unsupported` (why there is no script yet) and the item's `expected`.
 
 - `python3 scripts.py --batch 7` writes `scripts/batch-07.jsonl`; `python3 scripts.py` writes `scripts.jsonl` for every item. `scripts/batch-01.jsonl` is committed as an example.
-- `python3 scripts.py --check path/to/solidcraft-cli scripts/batch-07.jsonl [--jobs J] [--results results/batch-07.jsonl]` runs each script with `--param-check strict`, J at a time. It writes `check.jsonl` with one of the outcomes below and the detail per item, and with `--results`, the batch's results file, with the `signature`, `measured` and `build` fields that `tools/check_results.py` checks. An item without a script comes out `skipped`. Without a closed-form `volume_mm3`, only the body count is checked, and the detail says so.
+- `python3 scripts.py --check path/to/solidcraft-cli scripts/batch-07.jsonl [--jobs J] [--results results/batch-07.jsonl]` runs each script with `--param-check strict`, J at a time. It writes `check.jsonl` with one of the outcomes below and the detail per item, and with `--results`, the batch's results file, with the `signature`, `measured` and `build` fields that `tools/check_results.py` checks, and `seconds` and `jobs` (how long each script took, and how many ran at a time). An item without a script comes out `skipped`. Without a closed-form `volume_mm3`, only the body count is checked, and the detail says so.
 - This version covers the steps that map straight onto SolidCraft commands: 9,777 of the 10,000 items. It doesn't yet cover a flange along part of a spline sheet's edge, a blend after a sheet is bent, a blend of a loop whose edges are under the tolerance (a rotated pad's corner just past the edge), or a variable fillet of a torus loop that a seam notch splits. Build those by hand from the brief. A pattern along a path is read as N holes in all for "repeat it N times" (as the circular pattern's expected volume counts them), along an arc that leaves C toward +X. On a spline outline, the seam notch's distance along the edge and the bounding-box centre come from the spline as SolidCraft builds it: a periodic cubic through the points, parameterised by chord length.
 
 ### FreeCAD through Dutchman
@@ -238,6 +238,7 @@ Add a pull request with `results/<batch>.jsonl` (for example `results/batch-07.j
 - `link`: an existing issue or PR for the failure, empty otherwise
 - `signature`, `measured`, `build`: see Failures below
 - `rerun_of` (optional, a string): the earlier build this line checks again, for example `"solidcraft 0.43.0"`. See Check again on a newer build below.
+- `seconds` (optional, a number): how long the item's script took on the wall clock. `scripts.py --check` writes it, with `jobs`, how many items ran at a time. A hang carries the time limit. The results page shows the median and the slow end per release; times compare only between runs on the same computer at the same `jobs`.
 
 **Checks on a results PR.** CI refuses a results PR that changes anything except `results/batch-NN.jsonl`, adds design files, exports or images, comes from someone who hasn't claimed that batch, lists items outside the batch, or has lines that fail `tools/check_results.py`. Each error names the file and line.
 
@@ -249,7 +250,7 @@ When a newer build may have fixed a failure, run the failed items again and reco
 {"id": "S0602", "pipeline": "solidcraft", "outcome": "correct", "version": "solidcraft 0.44.0", "rerun_of": "solidcraft 0.43.0", "link": ""}
 ```
 
-The results page shows a "Fixed since" section: items that failed on the earlier build and pass on the newer one, grouped by cause or issue. A line with `rerun_of` replaces the earlier result in the grid and totals. Keep the earlier line as it is.
+The results page shows a "Fixed since" section: items that failed on the earlier build and pass on the newer one, grouped by cause or issue. When a build's lines cover at least 90% of the corpus, the page's "Failure rate by release" adds it to the trend: the share of items run that failed, with every release judged by the items' expectations as they are now (`refusal_ok`, `bodies`, `volume_mm3`), so a correction to the corpus does not show as a change in SolidCraft. A line with `rerun_of` replaces the earlier result in the grid and totals. Keep the earlier line as it is.
 
 ## Failures
 

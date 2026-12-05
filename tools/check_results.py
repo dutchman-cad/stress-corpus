@@ -48,6 +48,14 @@ def check_line(rec, items, where):
                         "refusal message, then \" @ \" and the failing operation or command")
     if outcome == "source-failed" and pipeline != "freecad-dutchman":
         errs.append(f"{where}: source-failed is only valid for freecad-dutchman")
+    # How long the item took (seconds on the wall clock) and how many items ran at a time.
+    seconds = rec.get("seconds")
+    if "seconds" in rec and (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                             or seconds != seconds or seconds < 0 or seconds == float("inf")):
+        errs.append(f"{where}: \"seconds\" must be a number of seconds, zero or more")
+    jobs = rec.get("jobs")
+    if "jobs" in rec and (isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1):
+        errs.append(f"{where}: \"jobs\" must be a whole number, one or more")
     measured = rec.get("measured")
     if measured is not None:
         if not isinstance(measured, dict):
