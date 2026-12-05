@@ -273,6 +273,10 @@ Maintainers run `python3 tools/cluster.py --known known.json`. It groups failure
 
 If something looks odd and does not fit a results line, open an issue here and describe it. Do not file `correct-refusal` results as bugs: they are expected.
 
+## SolidWorks comparison
+
+`comparisons/solidworks.jsonl` is one run of the corpus in SOLIDWORKS 2027 (35.0.0): one line per item in the results format above, with `pipeline` `solidworks`, plus `phases` (seconds spent on the item's steps, on measuring the result and on clearing the part for the next item) and `profile` (each step's command and seconds). It is not a results file: `check_results.py` does not read it, and it stays off the other tabs of the page. `tools/site.py` compares it with SolidCraft's newest full run, both judged by today's expectations, on the page's "vs SolidWorks" tab, and writes the same comparison item by item to `site/solidworks.csv`. The file holds outcomes, measurements and times only, no design files.
+
 ## Fusion files stay private
 
 Never upload Fusion designs, exports, or screenshots of them, here or anywhere public. SolidCraft's rule is that nothing is taken from commercial CAD. If a failure needs a repro for SolidCraft, rebuild it from scratch in SolidCraft as a small synthetic file and attach that.

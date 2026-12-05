@@ -31,6 +31,9 @@ REPO = "https://github.com/dutchman-cad/stress-corpus"
 ISSUE_REPOS = ("tangency-labs/solidcraft", "dutchman-cad/stress-corpus")
 # Issues about the other routes (FreeCAD or Fusion through a converter) are left off the page.
 OTHER_ROUTES = re.compile(r"freecad|fusion|dutchman", re.I)
+# One run of the corpus in SolidWorks, one line per item, for the page's comparison tab.
+SOLIDWORKS = os.path.join("comparisons", "solidworks.jsonl")
+NOT_RUN = ("skipped", "source-failed")
 
 
 def short_brief(text, limit=120):
@@ -75,6 +78,7 @@ def build():
     issues = load_issues()
     fixed = fixed_since(reruns, earlier, issues)
     comparison = compare(index, results, builds, issues)
+    lines = solidcraft_lines(index)
     return {
         "updated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "batch": BATCH,
@@ -87,7 +91,8 @@ def build():
         "fixed": fixed,
         "causes": current_causes(latest.values(), issues),
         "history": history_totals(latest.values()),
-        "trend": trend(items, solidcraft_lines(index)),
+        "trend": trend(items, lines),
+        "solidworks": solidworks_comparison(items, lines),
         "compare": comparison,
         "progress": progress_totals(comparison, results),
         "repo": REPO,
@@ -280,6 +285,113 @@ def times(records, run):
             "p99": percentile(took, 99), "slowest": took[-1], "total": sum(took),
             "over10": sum(t > 10 for t in took),
             "hangs": hangs, "jobs": jobs}
+
+
+def solidworks_lines():
+    """SolidWorks' results lines by item id ({} when the file is not there); a later line for an item
+    replaces an earlier one."""
+    lines = {}
+    try:
+        with open(os.path.join(ROOT, SOLIDWORKS), encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    r = json.loads(line)
+                    if r.get("outcome") in OUTCOMES:
+                        lines[r["id"]] = r
+    except OSError:
+        return {}
+    return lines
+
+
+def solidworks_pairs(items, lines, sw):
+    """SolidCraft's newest full run (its release) and, per item, (item, SolidWorks line, SolidCraft line),
+    each line's outcome by today's expectations; a line is None where that program has none. None when
+    there is no SolidWorks line or no full SolidCraft run."""
+    runs = full_runs(items, lines)[0]
+    if not sw or not runs:
+        return None
+    release, sc = runs[-1]
+    judged = lambda r, it: dict(r, outcome=rejudged(r, it)) if r else None
+    return release, [(it, judged(sw.get(it["id"]), it), judged(sc.get(it["id"]), it)) for it in items]
+
+
+def solidworks_comparison(items, lines, sw=None):
+    """SolidWorks' one run against SolidCraft's newest full run, on the items both ran, both judged by
+    today's expectations: outcome counts, the items one passes and the other fails, failure rates along
+    each axis, and run times. None without SolidWorks results or a full SolidCraft run."""
+    sw = solidworks_lines() if sw is None else sw
+    paired = solidworks_pairs(items, lines, sw)
+    if paired is None:
+        return None
+    release, pairs = paired
+    ran = lambda r: r is not None and r["outcome"] not in NOT_RUN
+    counts = {p: {o: 0 for o in OUTCOMES} for p in ("solidworks", "solidcraft")}
+    agree = {"both_pass": 0, "solidworks_fails": [], "solidcraft_fails": [], "both_fail": []}
+    axes = {a: {} for a in AXES}
+    left_out = {"solidworks": 0, "solidcraft": 0}
+    shared = []
+    for it, a, b in pairs:
+        if not ran(a) or not ran(b):
+            left_out["solidworks"] += not ran(a)
+            left_out["solidcraft"] += ran(a) and not ran(b)
+            continue
+        shared.append((it, a, b))
+        counts["solidworks"][a["outcome"]] += 1
+        counts["solidcraft"][b["outcome"]] += 1
+        fa, fb = a["outcome"] in FAILURES, b["outcome"] in FAILURES
+        if fa or fb:
+            agree["both_fail" if fa and fb else "solidworks_fails" if fa else "solidcraft_fails"].append(it["id"])
+        else:
+            agree["both_pass"] += 1
+        for axis in AXES:
+            t = axes[axis].setdefault(it.get(axis, ""), [0, 0, 0])
+            t[0] += 1
+            t[1] += fa
+            t[2] += fb
+    steps = lambda r: dict(r, seconds=(r.get("phases") or {}).get("build"))
+    took = lambda recs: [r["seconds"] for r in recs if r["outcome"] != "hang" and isinstance(r.get("seconds"), (int, float))
+                         and not isinstance(r.get("seconds"), bool)]
+    by_op = {}
+    for it, a, b in shared:
+        by_op.setdefault(it.get("operation", ""), ([], []))
+        by_op[it.get("operation", "")][0].append(steps(a))
+        by_op[it.get("operation", "")][1].append(b)
+    op_times = []
+    for op, (ra, rb) in sorted(by_op.items()):
+        ta, tb = took(ra), took(rb)
+        op_times.append([op, len(ra), statistics.median(ta) if ta else None, statistics.median(tb) if tb else None])
+    versions = sorted({r.get("version") or r.get("build") or "" for r in sw.values()} - {""})
+    return {"solidworks": ", ".join(versions) or "SolidWorks", "solidcraft": release, "items": len(shared),
+            "counts": counts, "agree": agree, "left_out": left_out,
+            "axes": {a: [[v] + t for v, t in sorted(axes[a].items())] for a in AXES},
+            "times": {"solidworks_steps": times([steps(a) for _, a, _ in shared], len(shared)),
+                      "solidworks": times([a for _, a, _ in shared], len(shared)),
+                      "solidcraft": times([b for _, _, b in shared], len(shared))},
+            "op_times": op_times}
+
+
+SOLIDWORKS_COLUMNS = (["id", "solidworks_outcome", "solidworks_s", "solidworks_steps_s", "solidworks_signature",
+                       "solidcraft_release", "solidcraft_outcome", "solidcraft_s", "solidcraft_signature"] + AXES)
+
+
+def solidworks_table(items, lines, sw=None):
+    """One row per item (SOLIDWORKS_COLUMNS): SolidWorks' outcome, time and error beside SolidCraft's on
+    its newest full run, both by today's expectations; empty cells where a program has no line or no
+    time. Only the header when there is nothing to compare."""
+    sw = solidworks_lines() if sw is None else sw
+    paired = solidworks_pairs(items, lines, sw)
+    if paired is None:
+        return [SOLIDWORKS_COLUMNS]
+    release, pairs = paired
+    number = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else ""
+    text = lambda r: " ".join(str(r.get("signature") or "").split())
+    rows = [SOLIDWORKS_COLUMNS]
+    for it, a, b in pairs:
+        a, b = a or {}, b or {}
+        rows.append([it["id"], a.get("outcome", ""), number(a.get("seconds")),
+                     number((a.get("phases") or {}).get("build")), text(a), release if b else "",
+                     b.get("outcome", ""), number(b.get("seconds")), text(b)] + [it.get(x, "") for x in AXES])
+    return rows
 
 
 def snapshot_results(index):
@@ -614,6 +726,75 @@ def static_content(data):
                            'Over 10 s', 'Hangs', 'Total', 'At a time'], rows) + note + '</p>' + DOWNLOADS.replace(
                                'class="mut downloads"', 'class="mut"')
 
+    def solidworks_sections(cmp):
+        """The comparison tab: outcomes side by side, failure rate along each axis, and run times."""
+        if not cmp:
+            return {'solidworks-summary': '<p class="mut">No SolidWorks results to compare with yet.</p>',
+                    'solidworks-axes': '', 'solidworks-times': ''}
+        num = lambda n: format(n, ',')
+        share = lambda a, b: ('%.2f%%' % (100 * a / b)) if b else '–'
+        sec = lambda v: '–' if v is None else ('%.2f s' % v) if v < 10 else ('%.1f s' % v) if v < 100 else ('%.0f s' % v)
+        sw, sc = e(cmp['solidworks']), 'SolidCraft ' + e(short_release(cmp['solidcraft']))
+        n, ag = cmp['items'], cmp['agree']
+        cw, cc = cmp['counts']['solidworks'], cmp['counts']['solidcraft']
+        fw, fc = sum(cw[o] for o in FAILURES), sum(cc[o] for o in FAILURES)
+        out = {}
+        rows = [(name, num(cw[o]), num(cc[o])) for o, name in (
+            ('correct', 'Correct'), ('correct-refusal', 'Correct refusal'), ('wrong-refusal', 'Wrong refusal'),
+            ('wrong-result', 'Wrong result'), ('hang', 'Hang'), ('crash', 'Crash'))]
+        rows.append(('<b>Failed</b>', '<b>%s (%s)</b>' % (num(fw), share(fw, n)), '<b>%s (%s)</b>' % (num(fc), share(fc, n))))
+        lists = [('%s fails and %s passes' % ('SolidWorks', sc), ag['solidworks_fails']),
+                 ('%s fails and SolidWorks passes' % sc, ag['solidcraft_fails']), ('Both fail', ag['both_fail'])]
+        out['solidworks-summary'] = (
+            '<p>On the %s items both ran, %s failed %s (%s) and %s failed %s (%s).</p>' % (
+                num(n), sw, num(fw), share(fw, n), sc, num(fc), share(fc, n))
+            + table_full(['Outcome', sw, sc], rows)
+            + '<h3>Item by item</h3>' + table_full(['', sc + ' passes', sc + ' fails'], [
+                ('<b>SolidWorks passes</b>', num(ag['both_pass']), num(len(ag['solidcraft_fails']))),
+                ('<b>SolidWorks fails</b>', num(len(ag['solidworks_fails'])), num(len(ag['both_fail'])))])
+            + ''.join('<details class="item-list"><summary>%s: %s item%s</summary><p>%s</p></details>' % (
+                label, num(len(ids)), '' if len(ids) == 1 else 's', e(' '.join(ids))) for label, ids in lists if ids)
+            + '<p class="mut">Both programs are judged by the expectations the corpus has now. Items one of them did '
+              'not run are left out: %s that SolidWorks did not run%s. SolidWorks was run once; the SolidCraft column '
+              'is SolidCraft\'s newest full run, so it moves on with each release.</p>' % (
+                  num(cmp['left_out']['solidworks']), ', and %s more that SolidCraft did not' % num(
+                      cmp['left_out']['solidcraft']) if cmp['left_out']['solidcraft'] else '')
+            + '<p class="mut">Item by item as a table: <a href="solidworks.csv">solidworks.csv</a> (each item\'s '
+              'outcome, time and error in both programs, and its axes).</p>')
+        diff = lambda a, b, t: ('%+.1f' % (100.0 * (a - b) / t)).replace('-', '−').replace('+0.0', '0.0').replace('−0.0', '0.0')
+        axes = ''
+        for axis in AXES:
+            rows = sorted(cmp['axes'][axis], key=lambda r: (-max(r[2], r[3]) / r[1], r[0]))
+            axes += '<h3>' + e(axis.capitalize()) + '</h3>' + table_full(
+                [axis.capitalize(), 'Items', 'SolidWorks failed', 'SolidWorks rate', 'SolidCraft failed', 'SolidCraft rate',
+                 'Difference (points)'],
+                [(e(v), num(t), num(a), share(a, t), num(b), share(b, t), diff(a, b, t)) for v, t, a, b in rows])
+        out['solidworks-axes'] = ('<p class="mut">The failure rate on the items both ran, one axis at a time, highest '
+                                  'first. A negative difference means SolidWorks fails less often.</p>' + axes)
+        t = cmp['times']
+        rows = []
+        for label, tt in (('SolidWorks, the steps', t['solidworks_steps']), ('SolidWorks, whole item', t['solidworks']),
+                          (sc, t['solidcraft'])):
+            if tt:
+                rows.append((label, num(tt['timed']), '<b>' + sec(tt['median']) + '</b>', sec(tt['p90']), sec(tt['p99']),
+                             sec(tt['slowest']), num(tt['over10']), num(tt['hangs']),
+                             '%.1f h' % (tt['total'] / 3600) if tt['total'] >= 360 else '%.0f s' % tt['total'],
+                             e(', '.join(str(j) for j in tt['jobs'])) or '–'))
+        ratio = lambda a, b: '–' if not a or not b else ('%.0f×' % (a / b)) if a / b >= 10 else ('%.1f×' % (a / b))
+        out['solidworks-times'] = (
+            table_full(['Program', 'Items timed', 'Median', '90th percentile', '99th percentile', 'Slowest', 'Over 10 s',
+                        'Hangs', 'Total', 'At a time'], rows)
+            + '<h3>Median time by operation</h3>' + table_full(
+                ['Operation', 'Items', 'SolidWorks, the steps', sc, 'SolidWorks ÷ SolidCraft'],
+                [(e(op), num(k), sec(a), sec(b), ratio(a, b)) for op, k, a, b in cmp['op_times']])
+            + '<p class="mut">Seconds on the wall clock, on the items both ran. "The steps" is the item\'s script alone; '
+              '"whole item" adds what the SolidWorks runner does around it: measuring the result, clearing the part for '
+              'the next item, and a new part every 100 items. SolidCraft\'s time is the checker\'s wall clock for the '
+              'item\'s whole script. The two were run by different harnesses, with different numbers of items at a '
+              'time, so take the comparison as a rough guide.'
+            + ('' if t['solidcraft'] else ' SolidCraft\'s run recorded no times.') + '</p>')
+        return out
+
     c = counts('solidcraft')
     fixed = data['progress'].get('solidcraft', {}).get('fixed', 0)
     stats = [('Items', len(data['items']), 'In the corpus'), ('Correct', c[0] + c[1], 'Including correct refusals'),
@@ -623,6 +804,7 @@ def static_content(data):
     content['regressions'] = ''
     content['trend'] = trend_section(data['trend'])
     content['times'] = times_section(data['trend'])
+    content.update(solidworks_sections(data.get('solidworks')))
     fallback = {key: '' for key in ('the-grid', 'where-the-fails-are',
                                   'current-failures-by-cause', 'one-axis-at-a-time', 'fixed-since',
                                   'before-stress-test-vs-now', 'issues-from-the-corpus')}
@@ -695,12 +877,14 @@ def main():
     content = static_content(data)
     page = page.replace("@@STATS@@", content.pop("stats")).replace("@@REGRESSIONS@@", content.pop("regressions"))
     page = page.replace("@@TREND@@", content.pop("trend")).replace("@@TIMES@@", content.pop("times"))
+    page = re.sub(r"@@SOLIDWORKS:([\w-]+)@@", lambda m: content.pop("solidworks-" + m[1], ""), page)
     page = re.sub(r"@@FALLBACK:([\w-]+)@@", lambda m: content.get(m[1], ""), page)
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
     items = read_items()
-    tables = csv_tables(items, solidcraft_lines({it["id"] for it in items}))
-    for name, table in zip(("releases.csv", "results-by-release.csv"), tables):
+    lines = solidcraft_lines({it["id"] for it in items})
+    tables = csv_tables(items, lines) + (solidworks_table(items, lines),)
+    for name, table in zip(("releases.csv", "results-by-release.csv", "solidworks.csv"), tables):
         with open(os.path.join(out, name), "w", encoding="utf-8", newline="") as f:
             csv.writer(f, lineterminator="\n").writerows(table)
     done = sum(1 for p in data["results"].values() for v in p.values() if v[0] not in (6, 7))
@@ -772,7 +956,8 @@ td.e{color:var(--mut)}
 .route-table caption{text-align:left;color:var(--mut);caption-side:bottom;padding-top:10px;font-size:.85rem}
 @media(max-width:480px){.route-table th,.route-table td{padding:8px 5px}.route-table thead th{font-size:.9rem}.route-table{font-size:.85rem}.route-table .built td{font-size:1.1rem}}
 
-.take ol{margin:.4em 0 .8em 1.2em;padding:0}
+.take ol,.take ul{margin:.4em 0 .8em 1.2em;padding:0}
+#solidworks h3{font-size:1rem;margin:1.4em 0 .4em}#solidworks .card{margin:8px 0}#solidworks td{font-variant-numeric:tabular-nums;overflow-wrap:normal}#solidworks .item-list summary{white-space:normal;margin:6px 0}
 .take li{margin:.25em 0}
 footer{margin:2em 0 1em;color:var(--mut);font-size:.9rem}
 svg text{fill:var(--mut);font-size:10px}
@@ -843,6 +1028,7 @@ p,li,td{overflow-wrap:anywhere}
 <a id="tab-progress" href="#progress">Progress @@REGRESSIONS@@</a>
 <a id="tab-failures" href="#failures">Failures</a>
 <a id="tab-issues" href="#issues">Issues</a>
+<a id="tab-solidworks" href="#solidworks">vs SolidWorks</a>
 <a id="tab-take-part" href="#take-part">Take part</a>
 </nav>
 <p class="mut route-context" id="route-context"></p>
@@ -922,6 +1108,33 @@ p,li,td{overflow-wrap:anywhere}
 <div class="card scroll" style="margin-top:8px"><table id="istable"></table></div>
 
 @@FALLBACK:issues-from-the-corpus@@
+</section>
+</article>
+<article id="solidworks" class="panel" aria-labelledby="tab-solidworks" data-label="vs SolidWorks">
+<section id="solidworks-vs-solidcraft" class="subsection">
+<h2>SolidWorks vs SolidCraft</h2>
+@@SOLIDWORKS:summary@@
+</section>
+<section id="solidworks-by-axis" class="subsection">
+<h2>Failure rate along each axis</h2>
+@@SOLIDWORKS:axes@@
+</section>
+<section id="solidworks-run-time" class="subsection">
+<h2>Run time</h2>
+@@SOLIDWORKS:times@@
+</section>
+<section id="how-solidworks-was-run" class="subsection">
+<h2>How SolidWorks was run</h2>
+<div class="card take"><ul>
+<li>SOLIDWORKS 2027 (35.0.0) on a Windows workstation, driven through its COM API from Python: a hidden window, one item at a time. It was run once, on 4 and 5 December 2026.</li>
+<li>Each item is built from the same script <code>scripts.py</code> writes for SolidCraft (the same steps and the same numbers), each step as the SolidWorks feature that does it: extrude, revolve, sweep, loft, fillet, chamfer, shell, draft, Move Face for an offset face, split, mirror, and linear and circular patterns; Combine for join, cut and intersect; the Thread feature with its Metric Die profile for a modelled thread; Base Flange, Edge Flange and Sketched Bend for sheet metal. An edge or face pick is the one nearest the script's point.</li>
+<li>Where SolidWorks has no feature for a step as it stands: a pattern along a path is a circular pattern about the path arc's centre (the same holes in the same places; the curve-driven pattern returned no feature through the API), and a variable fillet's radii go on vertices that split lines put at the script's start point and halfway round the loop.</li>
+<li>The result is judged as SolidCraft's is, by the expectations the corpus has now: the body count and volume where the item gives them, and whether a refusal is acceptable. A refusal is a feature call that returns no feature; SolidWorks gives no message through the API, so the error names the feature.</li>
+<li>Directions SolidWorks picks for itself (chamfer distances, pattern direction, the side a flange, bend or thread goes) are checked against the geometry afterwards and redone the other way if wrong.</li>
+<li>Five items made SolidWorks throw an exception (a shell after a modelled thread). Each counts as a refusal, and SolidWorks was restarted before the next item.</li>
+<li>One difference is by design: SolidWorks refuses a cut that removes nothing (holes patterned into the cavity of an open shell), where SolidCraft leaves the body as it is.</li>
+<li>Every item's result, with each step's time, is in <a href="@@REPO@@/blob/main/comparisons/solidworks.jsonl">comparisons/solidworks.jsonl</a>.</li>
+</ul></div>
 </section>
 </article>
 <article id="take-part" class="panel" aria-labelledby="tab-take-part" data-label="Take part">
