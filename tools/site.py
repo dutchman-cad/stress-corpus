@@ -7,13 +7,14 @@ import glob
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cluster import display, kind, load_known, normalise  # noqa: E402
-from common import FAILURES  # noqa: E402
+from common import FAILURES, volume_matches  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AXES = ["operation", "surface", "topology", "gap", "placement", "scale", "order"]
@@ -21,6 +22,8 @@ OUTCOMES = ["correct", "correct-refusal", "wrong-result", "wrong-refusal", "hang
 BATCH = 100
 SNAPSHOT = "before-stress-test"
 SNAPSHOT_LABEL = "Before stress test (2026-11-17, SolidCraft 0.43.0)"
+# A release is on the trend when its lines cover at least this share of the corpus.
+FULL_RUN = 0.9
 REPO = "https://github.com/dutchman-cad/stress-corpus"
 # The issues the page lists: SolidCraft's, and this corpus's own (items whose expectation is wrong).
 ISSUE_REPOS = ("tangency-labs/solidcraft", "dutchman-cad/stress-corpus")
@@ -48,6 +51,7 @@ def build():
     rows = [[it["id"]] + [pos[a][it[a]] for a in AXES] + [short_brief(it.get("brief"))] for it in items]
 
     results = {}
+    lines = []     # every SolidCraft line; within a release a later line is the newer one
     builds = {}    # pipeline -> item index -> build of the newest re-run
     earlier = {}   # (pipeline, id) -> every first-run record
     reruns = []
@@ -61,6 +65,7 @@ def build():
                 n = index.get(r.get("id"))
                 if n is None or r.get("outcome") not in OUTCOMES or not ours(r):
                     continue
+                lines.append(r)
                 if r.get("rerun_of"):
                     reruns.append(r)
                 else:
@@ -87,6 +92,7 @@ def build():
         "fixed": fixed,
         "causes": current_causes(latest.values(), issues),
         "history": history_totals(latest.values()),
+        "trend": trend(items, lines),
         "compare": comparison,
         "progress": progress_totals(comparison, results),
         "repo": REPO,
@@ -96,6 +102,114 @@ def build():
 def ours(record):
     """Whether a results line is SolidCraft's own: the page reports SolidCraft only."""
     return (record.get("pipeline") or "solidcraft") == "solidcraft"
+
+
+def release_of(record):
+    """The release a results line was run on, as the trend names it: the version number in its
+    `build` or `version` ("solidcraft-cli 0.53.0" and "solidcraft 0.53.0" are both 0.53.0), or
+    that text without the program's name where it holds no version number (a commit)."""
+    text = str(record.get("build") or record.get("version") or "").strip()
+    m = re.search(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", text)
+    if m:
+        return m.group(0)
+    return re.sub(r"^solidcraft(-cli)?\s+", "", text)
+
+
+def release_key(label):
+    return [int(t) for t in re.findall(r"\d+", label)] + [label]
+
+
+def rejudged(record, item):
+    """A line's outcome by the item's expectations as they are now. Expectations are corrected over
+    time (a refusal comes to be accepted, a volume is added), and a line keeps the outcome it was
+    given when it ran; judging every release's lines against today's expectations keeps a
+    correction to the corpus out of the trend. A refusal is right or wrong by today's `refusal_ok`;
+    a built result with its measurements is right or wrong by today's `bodies` and `volume_mm3`.
+    Anything else (a hang, a crash, a result without the measurements to judge it) stays as it is."""
+    outcome = record["outcome"]
+    exp = item.get("expected") or {}
+    if outcome in ("correct-refusal", "wrong-refusal"):
+        if "refusal_ok" not in exp:
+            return outcome
+        return "correct-refusal" if exp["refusal_ok"] else "wrong-refusal"
+    measured = record.get("measured")
+    if outcome in ("correct", "wrong-result") and isinstance(measured, dict):
+        checks = []
+        for key in ("bodies", "volume_mm3"):
+            if key not in exp:
+                continue
+            got = measured.get(key)
+            if isinstance(got, bool) or not isinstance(got, (int, float)):
+                return outcome
+            checks.append(got == exp[key] if key == "bodies" else volume_matches(got, exp[key]))
+        if checks:
+            return "correct" if all(checks) else "wrong-result"
+    return outcome
+
+
+def percentile(sorted_values, q):
+    """The nearest-rank percentile of an ascending list."""
+    if not sorted_values:
+        return None
+    rank = max(1, -(-q * len(sorted_values) // 100))
+    return sorted_values[int(rank) - 1]
+
+
+def trend(items, lines):
+    """Per release with a full run: outcome counts and failure rate by today's expectations and as
+    recorded, what changed since the release before it, and how long the items took where the
+    lines say (`seconds`). A release whose lines cover under FULL_RUN of the corpus (a re-check of
+    some failures) is left out and named in `partial`."""
+    by_id = {it["id"]: it for it in items}
+    releases = {}
+    for r in lines:
+        label = release_of(r)
+        if label:
+            releases.setdefault(label, {})[r["id"]] = r
+    full, partial = [], []
+    for label in sorted(releases, key=release_key):
+        recs = releases[label]
+        if len(recs) < FULL_RUN * len(items):
+            partial.append({"release": label, "items": len(recs)})
+            continue
+        now = {iid: rejudged(r, by_id[iid]) for iid, r in recs.items()}
+        counts = {o: 0 for o in OUTCOMES}
+        recorded = {o: 0 for o in OUTCOMES}
+        for iid, r in recs.items():
+            counts[now[iid]] += 1
+            recorded[r["outcome"]] += 1
+        run = sum(v for o, v in counts.items() if o not in ("skipped", "source-failed"))
+        entry = {"release": label, "run": run, "counts": counts,
+                 "failed": sum(counts[o] for o in FAILURES),
+                 "recorded_failed": sum(recorded[o] for o in FAILURES),
+                 "recorded_run": sum(v for o, v in recorded.items() if o not in ("skipped", "source-failed")),
+                 "fixed": None, "broke": None, "times": times(recs.values()), "_now": now}
+        if full:
+            before = full[-1]["_now"]
+            both = [i for i in now if i in before and "skipped" not in (now[i], before[i])
+                    and "source-failed" not in (now[i], before[i])]
+            entry["fixed"] = sum(before[i] in FAILURES and now[i] not in FAILURES for i in both)
+            entry["broke"] = sum(before[i] not in FAILURES and now[i] in FAILURES for i in both)
+        full.append(entry)
+    for entry in full:
+        del entry["_now"]
+    return {"releases": full, "partial": partial}
+
+
+def times(records):
+    """How long a release's items took, from the lines that say (`seconds`, the checker's wall
+    clock for the item's script); None when none does. A hang is counted, not timed: it ran to
+    the limit."""
+    took = sorted(r["seconds"] for r in records
+                  if r["outcome"] not in ("hang", "skipped", "source-failed")
+                  and isinstance(r.get("seconds"), (int, float)) and not isinstance(r.get("seconds"), bool))
+    if not took:
+        return None
+    jobs = sorted({r["jobs"] for r in records if isinstance(r.get("jobs"), int) and not isinstance(r.get("jobs"), bool)})
+    return {"timed": len(took), "median": statistics.median(took), "p90": percentile(took, 90),
+            "p99": percentile(took, 99), "slowest": took[-1], "total": sum(took),
+            "over10": sum(t > 10 for t in took),
+            "hangs": sum(r["outcome"] == "hang" for r in records), "jobs": jobs}
 
 
 def snapshot_results(index):
@@ -328,6 +442,101 @@ def static_content(data):
         return '<svg class="fallback-grid" role="img" aria-label="All tasks in ID order; outcome counts in the route comparison table" viewBox="0 0 %d %d">%s</svg>' % (
             BATCH, max(1, (len(data['items']) + BATCH - 1) // BATCH), cells)
 
+    def trend_chart(rel):
+        """Failure rate by release as an inline SVG: by today's expectations, and as recorded."""
+        if len(rel) < 2:
+            return ''
+        W, H, left, right, top, bottom = 720, 250, 44, 16, 30, 34
+        rates = [(100 * r['failed'] / r['run'] if r['run'] else 0,
+                  100 * r['recorded_failed'] / r['recorded_run'] if r['recorded_run'] else 0) for r in rel]
+        peak = max(max(pair) for pair in rates)
+        step = 1 if peak <= 5 else 2 if peak <= 10 else 5 if peak <= 25 else 10
+        ymax = step * (int(peak // step) + 1)
+        x = lambda i: left + (W - left - right) * (i + 0.5) / len(rel)
+        y = lambda v: top + (H - top - bottom) * (1 - v / ymax)
+        out = ['<svg class="trend-chart" viewBox="0 0 %d %d" role="img" aria-label="Failure rate by release; the table below holds the same numbers">' % (W, H)]
+        for k in range(int(ymax // step) + 1):
+            v = k * step
+            out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="var(--line)" stroke-width="1"/>' % (left, W - right, y(v), y(v)))
+            out.append('<text x="%d" y="%.1f" text-anchor="end" dominant-baseline="middle">%d%%</text>' % (left - 6, y(v), v))
+        for i, r in enumerate(rel):
+            out.append('<text x="%.1f" y="%d" text-anchor="middle">%s</text>' % (x(i), H - bottom + 16, e(short_release(r['release']))))
+        # the recorded rate first, so today's line is drawn over it
+        for which, stroke, dash, name in ((1, 'var(--mut)', ' stroke-dasharray="5 4"', 'As recorded at the time'),
+                                          (0, 'var(--fail)', '', "By today's expectations")):
+            pts = ' '.join('%.1f,%.1f' % (x(i), y(rates[i][which])) for i in range(len(rel)))
+            out.append('<polyline fill="none" stroke="%s" stroke-width="2"%s points="%s"/>' % (stroke, dash, pts))
+            for i, r in enumerate(rel):
+                out.append('<circle cx="%.1f" cy="%.1f" r="%s" fill="%s" stroke="var(--card)" stroke-width="2"><title>%s</title></circle>' % (
+                    x(i), y(rates[i][which]), 5 if which == 0 else 4, stroke,
+                    e('%s, %s: %.2f%% failed' % (r['release'], name.lower(), rates[i][which]))))
+        for i in range(len(rel)):
+            out.append('<text class="trend-value" x="%.1f" y="%.1f" text-anchor="middle">%.1f%%</text>' % (
+                x(i), y(rates[i][0]) + (18 if rates[i][0] < rates[i][1] else -10), rates[i][0]))
+        out.append('</svg>')
+        legend = ('<p class="legend trend-legend"><span><i class="sw" style="background:var(--fail)"></i>By today\'s expectations</span>'
+                  '<span><i class="sw dashed"></i>As recorded at the time</span></p>')
+        return legend + '<div class="card scroll">' + ''.join(out) + '</div>'
+
+    def short_release(label):
+        return re.sub(r'-nightly\.(\d{4})(\d{2})(\d{2})$', r' nightly \2-\3', label)
+
+    def trend_section(tr):
+        rel = tr['releases']
+        if not rel:
+            return '<p class="mut">No release has a full run yet.</p>'
+        share = lambda a, b: ('%.2f%%' % (100 * a / b)) if b else '–'
+        num = lambda n: format(n, ',')
+        rows = []
+        for r in rel:
+            c = r['counts']
+            rows.append((e(short_release(r['release'])), num(r['run']), num(r['failed']),
+                         '<b>' + share(r['failed'], r['run']) + '</b>',
+                         share(c['wrong-refusal'], r['run']), share(c['hang'], r['run']),
+                         share(c['wrong-result'] + c['crash'], r['run']),
+                         share(r['recorded_failed'], r['recorded_run']),
+                         '–' if r['fixed'] is None else num(r['fixed']),
+                         '–' if r['broke'] is None else num(r['broke'])))
+        last = rel[-1]
+        lead = 'On %s, %s of %s items run failed (%s).' % (
+            e(short_release(last['release'])), num(last['failed']), num(last['run']), share(last['failed'], last['run']))
+        if len(rel) > 1:
+            prev = rel[-2]
+            lead += ' On %s it was %s. Since then %s failing items pass and %s passing items fail.' % (
+                e(short_release(prev['release'])), share(prev['failed'], prev['run']), num(last['fixed']), num(last['broke']))
+        note = ('<p class="mut">Every release is judged by the expectations the corpus has now, so a correction '
+                'to the corpus does not show as a change in SolidCraft; "as recorded" is the rate from the outcomes '
+                'written down when the release was run. Skipped items are left out. A hang is an item with no result in the time limit.')
+        if tr['partial']:
+            note += ' Not shown, because only some items were run on them: ' + ', '.join(
+                '%s (%s items)' % (e(short_release(p['release'])), num(p['items'])) for p in tr['partial']) + '.'
+        note += '</p>'
+        return '<p>' + lead + '</p>' + trend_chart(rel) + table_full(
+            ['Release', 'Items run', 'Failed', 'Failure rate', 'Wrong refusals', 'Hangs', 'Wrong results and crashes',
+             'Failure rate as recorded', 'Newly passing', 'Newly failing'], rows) + note
+
+    def times_section(tr):
+        rel = [r for r in tr['releases'] if r['times']]
+        if not rel:
+            return ('<p class="mut">No run so far recorded how long each item took. <code>scripts.py --check</code> '
+                    'now writes it on every line (<code>seconds</code>), so the next full run will show here.</p>')
+        sec = lambda v: ('%.2f s' % v) if v < 10 else ('%.1f s' % v) if v < 100 else ('%.0f s' % v)
+        rows = []
+        for r in rel:
+            t = r['times']
+            rows.append((e(short_release(r['release'])), format(t['timed'], ','), '<b>' + sec(t['median']) + '</b>',
+                         sec(t['p90']), sec(t['p99']), sec(t['slowest']), format(t['over10'], ','),
+                         format(t['hangs'], ','), '%.1f h' % (t['total'] / 3600) if t['total'] >= 360 else '%.0f s' % t['total'],
+                         e(', '.join(str(j) for j in t['jobs'])) or '–'))
+        missing = [short_release(r['release']) for r in tr['releases'] if not r['times']]
+        note = ('<p class="mut">Seconds on the wall clock for one item\'s whole script, as the checker measured it. '
+                'A hang ran to the time limit and is counted, not timed. Times compare between runs made on the same '
+                'computer with the same number of items at a time.')
+        if missing:
+            note += ' Not recorded for ' + e(', '.join(missing)) + '.'
+        return table_full(['Release', 'Items timed', 'Median', '90th percentile', '99th percentile', 'Slowest',
+                           'Over 10 s', 'Hangs', 'Total', 'At a time'], rows) + note + '</p>'
+
     c = counts('solidcraft')
     fixed = data['progress'].get('solidcraft', {}).get('fixed', 0)
     stats = [('Items', len(data['items']), 'In the corpus'), ('Correct', c[0] + c[1], 'Including correct refusals'),
@@ -335,6 +544,8 @@ def static_content(data):
              ('Issues filed', len(data['issues']['issues']), 'Across the corpus'), ('Fixed', fixed, 'Failed before stress test; now passing')]
     content = {'stats': ''.join('<div class="stat"><b>' + format(n, ',') + '</b><span>' + label + '</span><small>' + note + '</small></div>' for label, n, note in stats)}
     content['regressions'] = ''
+    content['trend'] = trend_section(data['trend'])
+    content['times'] = times_section(data['trend'])
     fallback = {key: '' for key in ('the-grid', 'where-the-fails-are',
                                   'current-failures-by-cause', 'one-axis-at-a-time', 'fixed-since',
                                   'before-stress-test-vs-now', 'issues-from-the-corpus')}
@@ -406,6 +617,7 @@ def main():
     page = PAGE.replace("/*DATA*/null", safe).replace("@@UPDATED@@", data["updated"]).replace("@@REPO@@", REPO)
     content = static_content(data)
     page = page.replace("@@STATS@@", content.pop("stats")).replace("@@REGRESSIONS@@", content.pop("regressions"))
+    page = page.replace("@@TREND@@", content.pop("trend")).replace("@@TIMES@@", content.pop("times"))
     page = re.sub(r"@@FALLBACK:([\w-]+)@@", lambda m: content.get(m[1], ""), page)
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
@@ -526,6 +738,11 @@ table{width:100%}
 p,li,td{overflow-wrap:anywhere}
 #tip{max-width:min(320px,calc(100vw - 16px))}
 .fallback-grid{width:100%;height:auto;display:block}
+.trend-chart{display:block;width:100%;min-width:520px;height:auto}
+.trend-chart text{font-size:11px}.trend-chart .trend-value{fill:var(--fg);font-size:12px;font-weight:650}
+.trend-legend{margin:10px 0 6px}.sw.dashed{width:18px;height:0;border-top:2px dashed var(--mut);border-radius:0;background:none}
+#failure-rate-by-release .card,#run-time-by-release .card{margin:8px 0}
+#failure-rate-by-release td,#run-time-by-release td{font-variant-numeric:tabular-nums}
 @media(max-width:600px){main{padding:0 16px}.masthead{align-items:flex-start;gap:12px;padding:24px 0 20px}.masthead .primary{padding:7px 10px;font-size:.8rem}.masthead .mut{font-size:.85rem}.eyebrow{font-size:.6rem}.tabbar{margin:0 -16px;padding:8px 16px;gap:2px}.tabbar a{padding:9px 13px}.workspace{gap:0}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat{padding:14px}.stat b{font-size:1.8rem}.card{padding:12px}.cols{grid-template-columns:minmax(0,1fr)}.hb{grid-template-columns:minmax(85px,110px) minmax(20px,1fr) auto;font-size:.75rem;gap:4px}.subsection{margin-top:20px}}
 </style>
 </head>
@@ -553,6 +770,14 @@ p,li,td{overflow-wrap:anywhere}
 <span id="outcome-totals"></span><span id="totals"></span>
 <h2>At a glance</h2><p class="mut" id="headline-route">SolidCraft · latest committed results</p><div class="stats" id="headline-stats">@@STATS@@</div>
 <p class="mut" id="totnote">Skipped tasks are left out of every failure rate.</p>
+</section>
+<section id="failure-rate-by-release" class="subsection">
+<h2>Failure rate by release</h2>
+@@TREND@@
+</section>
+<section id="run-time-by-release" class="subsection">
+<h2>Run time by release</h2>
+@@TIMES@@
 </section>
 </article>
 <article id="grid" class="panel" aria-labelledby="tab-grid" data-label="Grid">
