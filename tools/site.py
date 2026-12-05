@@ -972,7 +972,6 @@ main{max-width:1320px;padding:0 40px;margin:auto}
 h1{font-size:clamp(1.8rem,4vw,2.7rem);line-height:1.15;letter-spacing:-.04em;margin:0 0 10px}
 .updated{font-size:.75rem;color:var(--mut);margin-top:10px;font-variant-numeric:tabular-nums}
 .button,.table-toggle{display:inline-block;border:1px solid var(--line);border-radius:7px;padding:9px 14px;background:var(--card);color:var(--fg);font:inherit;cursor:pointer;text-decoration:none}
-.primary{background:var(--accent);color:var(--card);border-color:var(--accent);font-weight:650;white-space:nowrap}
 .tabbar{position:sticky;top:0;z-index:4;display:flex;gap:5px;overflow-x:auto;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 0;scrollbar-width:thin}
 .tabbar a{flex:none;padding:9px 18px;border-radius:6px;text-decoration:none;color:var(--mut);font-size:.9rem;font-weight:650}
 .regression-badge{display:inline-flex;align-items:center;justify-content:center;min-width:1.25em;padding:0 5px;margin-left:4px;border-radius:99px;background:var(--fail);color:#fff;font-size:.7rem;line-height:1.6}.regression-badge[hidden]{display:none}
@@ -1010,7 +1009,7 @@ p,li,td{overflow-wrap:anywhere}
 .trend-legend{margin:10px 0 6px}.sw.dashed{width:18px;height:0;border-top:2px dashed var(--mut);border-radius:0;background:none}
 #failure-rate-by-release .card,#run-time-by-release .card{margin:8px 0}
 #failure-rate-by-release td,#run-time-by-release td{font-variant-numeric:tabular-nums}
-@media(max-width:600px){main{padding:0 16px}.masthead{align-items:flex-start;gap:12px;padding:24px 0 20px}.masthead .primary{padding:7px 10px;font-size:.8rem}.masthead .mut{font-size:.85rem}.eyebrow{font-size:.6rem}.tabbar{margin:0 -16px;padding:8px 16px;gap:2px}.tabbar a{padding:9px 13px}.workspace{gap:0}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat{padding:14px}.stat b{font-size:1.8rem}.card{padding:12px}.cols{grid-template-columns:minmax(0,1fr)}.hb{grid-template-columns:minmax(85px,110px) minmax(20px,1fr) auto;font-size:.75rem;gap:4px}.subsection{margin-top:20px}}
+@media(max-width:600px){main{padding:0 16px}.masthead{align-items:flex-start;gap:12px;padding:24px 0 20px}.masthead .mut{font-size:.85rem}.eyebrow{font-size:.6rem}.tabbar{margin:0 -16px;padding:8px 16px;gap:2px}.tabbar a{padding:9px 13px}.workspace{gap:0}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat{padding:14px}.stat b{font-size:1.8rem}.card{padding:12px}.cols{grid-template-columns:minmax(0,1fr)}.hb{grid-template-columns:minmax(85px,110px) minmax(20px,1fr) auto;font-size:.75rem;gap:4px}.subsection{margin-top:20px}}
 </style>
 </head>
 <body>
@@ -1020,7 +1019,6 @@ p,li,td{overflow-wrap:anywhere}
 <h1>Stress corpus results</h1>
 <p class="mut">10,000 modelling tasks testing SolidCraft, one result at a time.</p>
 <p class="updated">Last updated <time>@@UPDATED@@</time></p></div>
-<a class="button primary" href="#take-part">Take part <span aria-hidden="true">↗</span></a>
 </header>
 <nav class="tabbar" aria-label="Results sections">
 <a id="tab-overview" href="#overview">Overview</a>
@@ -1029,7 +1027,6 @@ p,li,td{overflow-wrap:anywhere}
 <a id="tab-failures" href="#failures">Failures</a>
 <a id="tab-issues" href="#issues">Issues</a>
 <a id="tab-solidworks" href="#solidworks">vs SolidWorks</a>
-<a id="tab-take-part" href="#take-part">Take part</a>
 </nav>
 <p class="mut route-context" id="route-context"></p>
 <div class="workspace"><div class="panels">
@@ -1135,23 +1132,6 @@ p,li,td{overflow-wrap:anywhere}
 <li>One difference is by design: SolidWorks refuses a cut that removes nothing (holes patterned into the cavity of an open shell), where SolidCraft leaves the body as it is.</li>
 <li>Every item's result, with each step's time, is in <a href="@@REPO@@/blob/main/comparisons/solidworks.jsonl">comparisons/solidworks.jsonl</a>.</li>
 </ul></div>
-</section>
-</article>
-<article id="take-part" class="panel" aria-labelledby="tab-take-part" data-label="Take part">
-<section id="how-to-take-part" class="subsection">
-<h2>Take part</h2>
-<div class="card take">
-<p>Anyone can help, with or without an AI assistant, and no repo access is needed. Each batch is 100 small modelling tasks; build them, record what happened, and every failure becomes a bug report with the exact recipe attached.</p>
-<ol>
-<li><a href="@@REPO@@/issues?q=is%3Aissue+is%3Aopen+label%3Abatch+no%3Aassignee">Pick an open batch</a> and comment <code>/claim</code> on it. A bot assigns you at once.</li>
-<li>Build the items in SolidCraft, by hand or with the generated scripts (<a href="@@REPO@@#two-ways-to-build-an-item">two ways to build an item</a>).</li>
-<li>Open a results PR. When its checks pass it merges by itself, and this page updates within the hour.</li>
-</ol>
-<p><a href="@@REPO@@">Repository</a> &middot; <a href="@@REPO@@#take-part">How to take part</a> &middot; <a href="@@REPO@@#record-results">Recording results</a></p>
-<p class="mut">Questions? <a href="@@REPO@@/issues/new">Open an issue</a>, or talk to the people working on it: <a href="https://discord.gg/yTcseBEdeu">join the Discord</a> and type <code>/stress-test</code>, which lets you into the #stress-corpus channel.</p>
-</div>
-
-@@FALLBACK:how-to-take-part@@
 </section>
 </article>
 </div><aside id="outline" aria-label="On this tab"></aside></div>
