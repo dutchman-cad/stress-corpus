@@ -37,6 +37,8 @@ V = App.Vector
 doc = App.newDocument("Corpus")
 bodies = {}
 named = {}
+boss = {}
+arcs = {}
 body = None
 last = None
 sk = None
@@ -112,6 +114,25 @@ def revolve(s,cut=False):
     s.Visibility = False
     return f
 
+def edge_index(shape,edge):
+    for i,e in enumerate(shape.Edges):
+        if e.isSame(edge): return i
+    raise RuntimeError("edge not in shape")
+
+def loop_edges(shape,p):
+    """After an earlier blend the loop's old pick point is off the model. Resolve 'the outer edge loop
+    of the top face' as the outer wire of the planar face whose plane holds the point, nearest to it."""
+    tol = max(1e-6,shape.BoundBox.DiagonalLength*1e-8)
+    best = None
+    for f in shape.Faces:
+        if f.Surface.__class__.__name__ != "Plane": continue
+        n = f.normalAt(0,0)
+        if abs((V(*p)-f.CenterOfMass).dot(n)) > max(tol,1e-6*shape.BoundBox.DiagonalLength): continue
+        d = f.distToShape(Part.Vertex(V(*p)))[0]
+        if best is None or d < best[0]: best = (d,f)
+    if best is None: return None
+    return [edge_index(shape,e) for e in best[1].OuterWire.Edges]
+
 def picks(points,kind):
     shape = last.Shape
     seq = shape.Edges if kind == "Edge" else shape.Faces
@@ -120,10 +141,176 @@ def picks(points,kind):
         distances = [g.distToShape(Part.Vertex(V(*p)))[0] for g in seq]
         j = min(range(len(seq)),key=lambda i:distances[i])
         if distances[j] > max(1e-6,shape.BoundBox.DiagonalLength*1e-8):
-            raise RuntimeError("no " + kind + " at " + str(p))
-        name = kind + str(j+1)
-        if name not in names: names.append(name)
+            found = loop_edges(shape,p) if kind == "Edge" else None
+            if not found: raise RuntimeError("no " + kind + " at " + str(p))
+            idx = found
+        else: idx = [j]
+        for j in idx:
+            name = kind + str(j+1)
+            if name not in names: names.append(name)
     return names
+
+def origin_feature(b,role):
+    for o in b.Origin.OriginFeatures:
+        if o.Role == role: return o
+    raise RuntimeError("no origin feature " + role)
+
+def half_space_cut(b,origin,normal,side,big):
+    """Subtract the half-space on one side of a plane from body b (a PartDesign SubtractiveBox)."""
+    global body,last
+    body = b
+    last = b.Tip
+    f = b.newObject("PartDesign::SubtractiveBox","Split")
+    f.Length = f.Width = 2*big
+    f.Height = big
+    rot = App.Rotation(V(0,0,1),V(*normal))
+    local = V(-big,-big,0 if side > 0 else -big)
+    f.AttachmentSupport = [(origin_feature(b,"XY_Plane"),"")]
+    f.MapMode = "FlatFace"
+    f.AttachmentOffset = App.Placement(V(*origin) + rot.multVec(local),rot)
+    finish(f)
+
+def offset_face(p):
+    """Move a planar face along its normal, the side faces following. A PartDesign Pad whose profile is
+    the face itself, tapered by the side faces' own angle (a cone's half-angle, 0 for a prism); a
+    negative distance is the matching Pocket."""
+    shape = last.Shape
+    names = picks(p["faces"],"Face")
+    if len(names) != 1: raise RuntimeError("offset face: expected one face")
+    fi = int(names[0][4:]) - 1
+    face = shape.Faces[fi]
+    if face.Surface.__class__.__name__ != "Plane":
+        raise RuntimeError("offset face: " + face.Surface.__class__.__name__ + " face is not planar")
+    n = face.normalAt(0,0)
+    tapers = set()
+    for e in face.OuterWire.Edges:
+        for g in shape.ancestorsOfType(e,Part.Face):
+            if g.isSame(face): continue
+            kind = g.Surface.__class__.__name__
+            if kind == "Plane" and abs(g.normalAt(0,0).dot(n)) < 1e-9: tapers.add(0.0)
+            elif kind == "Cylinder" and abs(abs(g.Surface.Axis.dot(n)) - 1) < 1e-9: tapers.add(0.0)
+            elif kind == "Cone" and abs(abs(g.Surface.Axis.dot(n)) - 1) < 1e-9:
+                tapers.add(round(math.degrees(math.atan(math.tan(g.Surface.SemiAngle)*g.Surface.Axis.dot(n))),9))
+            elif kind == "SurfaceOfExtrusion" and abs(abs(g.Surface.Direction.dot(n)) - 1) < 1e-9: tapers.add(0.0)
+            else: raise RuntimeError("offset face: side face is a " + kind + ", not a prism or cone")
+    if len(tapers) > 1: raise RuntimeError("offset face: side faces taper differently " + str(sorted(tapers)))
+    d = p["distance"]
+    f = body.newObject("PartDesign::Pad" if d > 0 else "PartDesign::Pocket","OffsetFace")
+    f.Profile = (last,[names[0]])
+    f.Length = abs(d)
+    f.Reversed = d < 0
+    f.TaperAngle = tapers.pop() if tapers else 0.0
+    finish(f)
+
+def path_pattern(p):
+    """Repeat a cylinder cut or boss along an arc: PartDesign has no pattern along a path, so each
+    further station is the same sketch moved onto the path (one real Pad/Pocket per station)."""
+    global last
+    feature = named[p["features"][0]]
+    if feature.TypeId not in ("PartDesign::Pad","PartDesign::Pocket"):
+        raise RuntimeError("path pattern: unsupported feature " + feature.TypeId)
+    ps, c, a, b = arcs[p["path"][0]]
+    t0 = math.atan2(a[1]-c[1],a[0]-c[0])
+    r = math.dist(c,a)
+    def at(s):
+        return ps.Placement.multVec(V(c[0]+r*math.cos(t0+s/r),c[1]+r*math.sin(t0+s/r),0))
+    origin = at(0)
+    src = feature.Profile[0]
+    for k in range(1,p["count"]):
+        delta = at(k*p["distance"]/(p["count"]-1)) - origin
+        s = body.newObject("Sketcher::SketchObject","PathSketch")
+        s.Placement = App.Placement(src.Placement.Base + delta,src.Placement.Rotation)
+        for g in src.Geometry:
+            circle(s,[g.Center.x,g.Center.y],g.Radius)
+        f = body.newObject(feature.TypeId,"PathStation")
+        f.Profile = s
+        f.Length = feature.Length
+        f.Reversed = feature.Reversed
+        finish(f)
+        s.Visibility = False
+
+def thread(p):
+    """Modeled external thread on the last Z boss: an ISO 60 degree groove (depth 0.6134 x pitch)
+    swept along a helix of the designation's pitch with a PartDesign SubtractiveHelix."""
+    pitch = float(p["designation"].split("x")[1])
+    r, h, base = boss["radius"], boss["height"], boss["base"]
+    depth = 0.61343*pitch
+    e = 0.1*pitch                      # the groove starts outside the crests, so it cuts them clean
+    half = math.tan(math.radians(30))
+    z0 = pitch/2                       # start the groove clear of the plate the boss stands on
+    s = sketch((base[0],base[1],base[2]),(1,0,0),(0,0,1),"ThreadProfile")
+    polygon(s,[[r-depth,z0],[r+e,z0-(depth+e)*half],[r+e,z0+(depth+e)*half]])
+    doc.recompute()
+    f = body.newObject("PartDesign::SubtractiveHelix","Thread")
+    f.Profile = s
+    f.ReferenceAxis = (s,["V_Axis"])
+    f.Mode = 0
+    f.Pitch = pitch
+    f.Height = h - z0
+    f.Angle = 0
+    finish(f)
+    s.Visibility = False
+
+def split_body(p):
+    """Two bodies, the halves either side of the plane: the second body starts from the first one's
+    tip (its base feature), then each body subtracts the half-space that belongs to the other."""
+    global body,last
+    src = bodies[p["body"]]
+    big = 4*(src.Shape.BoundBox.DiagonalLength + V(*p["plane"]["origin"]).Length) + 1
+    # A Part::Compound of the tip (parametric: it follows the first body) is the second body's base.
+    copy = doc.addObject("Part::Compound","SplitSource")
+    copy.Links = [src.Tip]
+    copy.Visibility = False   # a base feature is hidden, like the Part::Offset void tool in closed_shell
+    doc.recompute()
+    other = doc.addObject("PartDesign::Body",p["body"] + " (1)")
+    other.BaseFeature = copy
+    doc.recompute()
+    bodies[other.Name] = other
+    other.Label = p["body"] + " (1)"
+    bodies[p["body"] + " (1)"] = bodies.pop(other.Name)
+    half_space_cut(src,p["plane"]["origin"],p["plane"]["normal"],+1,big)
+    half_space_cut(other,p["plane"]["origin"],p["plane"]["normal"],-1,big)
+    body = src
+    last = src.Tip
+
+def closed_shell(t):
+    """Hollow the body with a closed void: cut the body's own inward offset from it.
+
+    PartDesign::Thickness needs a face to remove, so the void is the Part::Offset (-t) of the
+    current tip, wrapped as the base feature of a tool body and subtracted with a PartDesign
+    Boolean. The offset is a Part workbench feature, so the history is partial (the record carries "history": "partial")."""
+    global last
+    src = last
+    off = None
+    # Part::Offset options, most exact first: a true offset (arc or sharp corners), then the face-by-face
+    # "Intersection" offsets that survive features narrower than the wall.
+    for join,inter in (("Arc",False),("Intersection",False),("Arc",True),("Intersection",True)):
+        trial = doc.addObject("Part::Offset","InnerOffset")
+        trial.Source = src
+        trial.Value = -t
+        trial.Mode = "Skin"
+        trial.Join = join
+        trial.Fill = False
+        trial.Intersection = inter
+        trial.SelfIntersection = False
+        doc.recompute()
+        sh = trial.Shape
+        if (not sh.isNull() and sh.isValid() and len(sh.Solids) > 0
+                and 0 < sh.Volume < src.Shape.Volume):
+            off = trial
+            break
+        doc.removeObject(trial.Name)
+    if off is None:
+        raise RuntimeError("inner offset: no valid offset of " + src.Name + " at " + str(t))
+    tool = doc.addObject("PartDesign::Body","Void")
+    tool.BaseFeature = off
+    doc.recompute()
+    f = body.newObject("PartDesign::Boolean","Hollow")
+    f.Group = [tool]
+    f.Type = 1
+    finish(f)
+    tool.Visibility = False
+    off.Visibility = False
 
 def primitive(cmd,p):
     global body,last
@@ -145,6 +332,7 @@ def primitive(cmd,p):
         extrusion(s,p["height"],cut,cut,p.get("name"))
     elif cmd == "solid.cylinder":
         axis = p.get("axis","Z")
+        boss.update(radius=p["radius"],height=p["height"],base=p["base"])
         s = sketch(p["base"],(1,0,0),(0,0,-1) if axis == "Y" else (0,1,0))
         circle(s,[0,0],p["radius"])
         extrusion(s,p["height"],cut,cut,p.get("name"))
@@ -184,7 +372,7 @@ def execute(cmd,p):
     global body,last,sk
     if cmd == "sketch.create" and body is None:
         new_body("Part")
-    if cmd in ("sketch.create","solid.fillet","solid.chamfer","solid.shell","solid.draft","solid.mirror") and "Part" in bodies:
+    if cmd in ("sketch.create","solid.thread","solid.pattern.path","solid.fillet","solid.chamfer","solid.shell","solid.draft","solid.mirror","solid.offset_face") and "Part" in bodies:
         body = bodies["Part"]
         last = body.Tip
     if cmd in ("solid.box","solid.cylinder","solid.cone","solid.sphere","solid.torus"):
@@ -209,6 +397,7 @@ def execute(cmd,p):
         mid = V(c[0]+r*math.cos((t0+t1)/2),c[1]+r*math.sin((t0+t1)/2),0)
         i = sk.addGeometry(Part.Arc(V(*a,0),mid,V(*b,0)),False)
         sk.addConstraint(Sketcher.Constraint("Block",i))
+        if "id" in p: arcs[p["id"]] = (sk,c,a,b)
     elif cmd == "sketch.finish": doc.recompute()
     elif cmd == "solid.extrude":
         extrusion(named[p["sketch"]],p["distance"],p["operation"] == "cut")
@@ -219,10 +408,13 @@ def execute(cmd,p):
         f.Base = (last,edges)
         if cmd == "solid.fillet": f.Radius = p["radius"]
         else:
-            f.ChamferType = "Two distances"
             f.Size = p["distance"]
-            f.Size2 = p["distance2"]
+            if "distance2" in p:
+                f.ChamferType = "Two distances"
+                f.Size2 = p["distance2"]
         finish(f)
+    elif cmd == "solid.shell" and not p["faces"]:
+        closed_shell(p["thickness"])
     elif cmd == "solid.shell":
         faces = picks(p["faces"],"Face")
         f = body.newObject("PartDesign::Thickness","Thickness")
@@ -238,6 +430,7 @@ def execute(cmd,p):
         f.NeutralPlane = (doc.getObject("XY_Plane"),[""])
         f.PullDirection = (doc.getObject("Z_Axis"),[""])
         finish(f)
+    elif cmd == "solid.pattern.path": path_pattern(p)
     elif cmd.startswith("solid.pattern."):
         feature = named[p["features"][0]]
         circular = cmd.endswith("circular")
@@ -252,6 +445,9 @@ def execute(cmd,p):
             f.Length = (p["count1"]-1)*p["spacing1"]
             f.Occurrences = p["count1"]
         finish(f)
+    elif cmd == "solid.split_body": split_body(p)
+    elif cmd == "solid.thread": thread(p)
+    elif cmd == "solid.offset_face": offset_face(p)
     elif cmd == "solid.mirror":
         f = body.newObject("PartDesign::Mirrored","Mirror")
         f.Originals = [named[p["features"][0]]]
@@ -300,6 +496,7 @@ SUPPORTED = {
     "sketch.spline.fit_point", "sketch.arc.center_point", "solid.mirror", "solid.sweep",
     "solid.extrude", "solid.revolve", "solid.fillet", "solid.chamfer", "solid.shell", "solid.draft",
     "solid.pattern.rectangular", "solid.pattern.circular", "solid.loft", "solid.combine", "solid.move",
+    "solid.split_body", "solid.offset_face", "solid.pattern.path", "solid.thread",
 }
 
 
@@ -313,7 +510,9 @@ def macro_for(item):
         if cmd == "solid.fillet" and p.get("type") == "variable":
             raise Unsupported("solid.fillet: variable radius along a loop")
         if cmd == "solid.shell" and not p["faces"]:
-            raise Unsupported("solid.shell: closed shell without removed faces")
+            pass  # mapped by closed_shell(); the record is marked "history": "partial"
+        if cmd == "solid.offset_face" and item["surface"] in ("sphere","torus"):
+            raise Unsupported("solid.offset_face: the side faces are " + item["surface"] + " surfaces that a planar face offset cannot extend with a straight taper")
         if cmd == "solid.pattern.circular" and p["axis"] != "Z":
             raise Unsupported("solid.pattern.circular: offset axis")
     # json is stored as a Python string, avoiding JSON's null/true in Python code.
@@ -343,9 +542,18 @@ finally:
     return 'ITEM_ID = ' + repr(item['id']) + '\n' + source
 
 
+def partial_history(spec):
+    """Steps that cannot be a PartDesign feature on their own (a Part workbench offset feeds them)."""
+    return any(c["command"] == "solid.split_body" or (c["command"] == "solid.shell" and not c["params"]["faces"])
+               for c in spec["commands"])
+
+
 def record(item):
     try:
-        return dict(id=item["id"], macro=macro_for(item), unsupported=None, expected=item["expected"])
+        rec = dict(id=item["id"], macro=macro_for(item), unsupported=None, expected=item["expected"])
+        if partial_history(scripts.script_for(item)):
+            rec["history"] = "partial"
+        return rec
     except Unsupported as why:
         return dict(id=item["id"], macro=None, unsupported=str(why), expected=item["expected"])
 
