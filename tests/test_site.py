@@ -66,6 +66,8 @@ class Site(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'results').mkdir()
+            (root / 'tools').mkdir()
+            (root / 'tools/og.png').write_bytes(b'card')
             (root / 'items.jsonl').write_text(''.join(json.dumps(i)+'\n' for i in items))
             (root / 'results/batch-01.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in records))
             with patch.object(site, 'ROOT', tmp), patch.object(site, 'snapshot_results', return_value=None):
@@ -73,6 +75,7 @@ class Site(unittest.TestCase):
                 with patch.object(site, 'build', return_value=data), redirect_stdout(StringIO()):
                     self.assertEqual(site.main(), 0)
             page = (root / 'site/index.html').read_text()
+            self.assertEqual((root / 'site/og.png').read_bytes(), b'card')
             self.assertEqual(json.loads((root / 'site/data.json').read_text()), data)
             import csv
             with open(root / 'site/releases.csv', newline='', encoding='utf-8') as f:
@@ -95,6 +98,7 @@ class Site(unittest.TestCase):
                        'solidworks-by-axis', 'solidworks-run-time', 'how-solidworks-was-run']:
             self.assertIn(anchor, parser.ids)
         self.assertNotIn('@@', page)
+        self.assertIn('https://dutchmancad.xyz/stress-corpus/og.png', page)
         self.assertNotIn('take-part', page)
         # no SolidWorks results in this repository: the tab says so, and the table has its header only
         self.assertIn('No SolidWorks results to compare with yet.', page)

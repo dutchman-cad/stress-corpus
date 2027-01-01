@@ -9,6 +9,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -881,6 +882,7 @@ def main():
     page = re.sub(r"@@FALLBACK:([\w-]+)@@", lambda m: content.get(m[1], ""), page)
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
+    shutil.copyfile(os.path.join(ROOT, "tools", "og.png"), os.path.join(out, "og.png"))
     items = read_items()
     lines = solidcraft_lines({it["id"] for it in items})
     tables = csv_tables(items, lines) + (solidworks_table(items, lines),)
@@ -899,7 +901,20 @@ PAGE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stress corpus results</title>
-<meta name="description" content="Pass and fail results for the 10,000 modelling tasks in the stress corpus.">
+<meta name="description" content="Pass and fail results for the 10,000 modeling tasks in the stress corpus.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%232e9e5b' d='M1 1h6v6H1zM9 1h6v6H9zM1 9h6v6H1z'/%3E%3Cpath fill='%23d6453d' d='M9 9h6v6H9z'/%3E%3C/svg%3E">
+<link rel="canonical" href="https://dutchmancad.xyz/stress-corpus/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dutchman CAD">
+<meta property="og:title" content="Stress corpus results">
+<meta property="og:description" content="10,000 modeling tasks, and what each release of SolidCraft does with them.">
+<meta property="og:url" content="https://dutchmancad.xyz/stress-corpus/">
+<meta property="og:image" content="https://dutchmancad.xyz/stress-corpus/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Stress corpus results: a grid of passed and failed modeling tasks.">
+<meta name="twitter:card" content="summary_large_image">
 <style>
 :root{--bg:#fafafa;--fg:#1d1f23;--mut:#5d6470;--card:#fff;--line:#d9dce1;--pass:#2e9e5b;--fail:#d6453d;--hang:#e5a50a;--none:#c9cdd3;--source:#9474b5;--skip:#8a919c}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#14161a;--fg:#e6e8ec;--mut:#9aa2ae;--card:#1c1f25;--line:#363b45;--pass:#3cb878;--fail:#ef5f56;--hang:#f0b429;--none:#3a3f49;--source:#b293d2;--skip:#7d8591}}
